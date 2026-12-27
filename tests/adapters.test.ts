@@ -1,0 +1,276 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatGmailError, syncGmailAccount, updateGmailFlags } from "@/lib/mail/gmail";
+import { syncOutlookAccount, updateOutlookFlags } from "@/lib/mail/outlook";
+import { syncImapAccount, updateImapFlags, testImapConnection } from "@/lib/mail/imap";
+import type { GmailOAuthCredentials, ImapCredentials, OutlookOAuthCredentials } from "@/lib/mail/types";
+
+const mock = vi.hoisted(() => ({
+  ingest: vi.fn(),
+  stored: vi.fn(),
+  http: vi.fn(),
+  gmail: {
+    history: { list: vi.fn() },
+    messages: { list: vi.fn(), get: vi.fn(), modify: vi.fn(), trash: vi.fn() },
+    getProfile: vi.fn(),
+  },
+  imap: {
+    mailbox: { uidValidity: 41n, uidNext: 51, exists: 50 },
+    usable: true,
+    connect: vi.fn(),
+    close: vi.fn(),
+    getMailboxLock: vi.fn(),
+    fetch: vi.fn(),
+    logout: vi.fn(),
+    messageMove: vi.fn(),
+    messageFlagsAdd: vi.fn(),
+    messageFlagsRemove: vi.fn(),
+    on: vi.fn(),
+    list: vi.fn(),
+  },
+  release: vi.fn(),
+}));
+vi.mock("@/lib/mail/ingest", () => ({ ingestRawEmail: mock.ingest, storedRemoteIds: mock.stored }));
+vi.mock("@/lib/settings", () => ({
+  getRuntimeSettings: async () => ({
+    googleClientId: "app",
+    googleClientSecret: "example",
+    microsoftClientId: "app",
+    microsoftClientSecret: "example",
+  }),
+}));
+vi.mock("googleapis/build/src/apis/gmail", () => ({
+  gmail: () => ({ users: mock.gmail }),
+  auth: {
+    OAuth2: class {
+      credentials = { access_token: "next" };
+      setCredentials() {}
+    },
+  },
+}));
+vi.mock("googleapis/build/src/apis/oauth2", () => ({ oauth2: vi.fn() }));
+vi.mock("imapflow", () => ({
+  ImapFlow: class {
+    constructor() {
+      return mock.imap;
+    }
+  },
+}));
+const address = "fixture@example.invalid";
+const gmail: GmailOAuthCredentials = { type: "gmail_oauth", email: address, refreshToken: "refresh" };
+const outlook: OutlookOAuthCredentials = {
+  type: "outlook_oauth",
+  email: address,
+  refreshToken: "refresh",
+  accessToken: "token",
+  expiresAt: Date.now() + 3_600_000,
+};
+const imap: ImapCredentials = {
+  type: "imap",
+  host: "imap.example.invalid",
+  port: 993,
+  secure: true,
+  username: address,
+  password: "fixture",
+  authMode: "password",
+};
+const graph = "https://graph.microsoft.com/v1.0/";
+const raw = Buffer.from("From: nobody@example.invalid\r\n\r\ntest");
+const message = { data: { raw: raw.toString("base64url"), labelIds: ["UNREAD", "STARRED"] } };
+function history(ids: string[], id = "52", next?: string) {
+  return {
+    data: {
+      historyId: id,
+      nextPageToken: next,
+      history: [{ messagesAdded: ids.map((id) => ({ message: { id } })) }],
+    },
+  };
+}
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubGlobal("fetch", mock.http);
+  mock.ingest.mockResolvedValue({ inserted: true });
+  mock.stored.mockResolvedValue(new Set());
+  mock.imap.getMailboxLock.mockResolvedValue({ release: mock.release });
+  mock.imap.logout.mockResolvedValue(undefined);
+  mock.imap.connect.mockResolvedValue(undefined);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("Gmail history and labels", () => {
+  it("pages through history and deduplicates existing and repeated IDs before MIME fetch", async () => {
+    mock.gmail.history.list
+      .mockResolvedValueOnce(history(["one", "stored"], "51", "next"))
+      .mockResolvedValueOnce(history(["one", "two"]));
+    mock.stored.mockResolvedValue(new Set(["stored"]));
+    mock.gmail.messages.get.mockResolvedValue(message);
+    const result = await syncGmailAccount("box", gmail, "50", false);
+    expect(result).toMatchObject({ inserted: 2, fetched: 2, nextCursor: "52" });
+    expect(mock.gmail.history.list.mock.calls[1][0]).toMatchObject({
+      startHistoryId: "50",
+      pageToken: "next",
+    });
+    expect(mock.gmail.messages.get).toHaveBeenCalledTimes(2);
+    expect(mock.ingest).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: "box", rawBuffer: raw, isRead: false, isStarred: true }),
+    );
+  });
+  it("recovers expired history using a checkpoint taken before listing messages", async () => {
+    mock.gmail.history.list.mockRejectedValueOnce({ code: 404 });
+    mock.gmail.getProfile.mockResolvedValue({ data: { historyId: "100" } });
+    mock.gmail.messages.list.mockResolvedValue({ data: { messages: [{ id: "gone" }, { id: "new" }] } });
+    mock.gmail.messages.get.mockRejectedValueOnce({ status: 404 }).mockResolvedValueOnce(message);
+    expect(await syncGmailAccount("box", gmail, "7", false)).toMatchObject({
+      nextCursor: "100",
+      inserted: 1,
+    });
+    expect(mock.gmail.getProfile.mock.invocationCallOrder[0]).toBeLessThan(
+      mock.gmail.messages.list.mock.invocationCallOrder[0],
+    );
+  });
+  it("retries storage failures instead of committing a cursor past missing mail", async () => {
+    mock.gmail.history.list.mockResolvedValue(history(["x"]));
+    mock.gmail.messages.get.mockResolvedValue(message);
+    mock.ingest.mockRejectedValue(new Error("disk unavailable"));
+    await expect(syncGmailAccount("box", gmail, "7", false)).rejects.toThrow("disk unavailable");
+  });
+  it("translates flags, prefers trash, and returns rotated access credentials", async () => {
+    const changed = await updateGmailFlags(gmail, "x", { isRead: true, isStarred: true });
+    expect(changed.accessToken).toBe("next");
+    expect(mock.gmail.messages.modify).toHaveBeenCalledWith({
+      userId: "me",
+      id: "x",
+      requestBody: { addLabelIds: ["STARRED"], removeLabelIds: ["UNREAD"] },
+    });
+    await updateGmailFlags(gmail, "x", { isDeleted: true, isStarred: false });
+    expect(mock.gmail.messages.trash).toHaveBeenCalledTimes(1);
+    expect(mock.gmail.messages.modify).toHaveBeenCalledTimes(1);
+  });
+  it("does not treat quota exhaustion as a revoked grant", () => {
+    expect(formatGmailError({ code: 403, errors: [{ reason: "rateLimitExceeded" }] })).toContain("频繁");
+    expect(formatGmailError({ code: 403, message: "forbidden" })).toContain("权限不足");
+  });
+});
+
+describe("Outlook deltas", () => {
+  it("takes the initial checkpoint first, ignoring removed, stored and duplicate IDs", async () => {
+    mock.http
+      .mockResolvedValueOnce(Response.json({ "@odata.deltaLink": graph + "checkpoint" }))
+      .mockResolvedValueOnce(
+        Response.json({
+          value: [
+            { id: "gone", "@removed": {} },
+            { id: "skip" },
+            { id: "a/b", flag: { flagStatus: "flagged" } },
+            { id: "a/b" },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(new Response(raw));
+    mock.stored.mockResolvedValue(new Set(["skip"]));
+    expect(await syncOutlookAccount("box", outlook, null, false)).toMatchObject({
+      fetched: 1,
+      inserted: 1,
+      nextCursor: graph + "checkpoint",
+    });
+    expect(mock.http.mock.calls[0][0]).toContain("/delta?");
+    expect(mock.http.mock.calls[2][0]).toContain("/a%2Fb/$value");
+    expect(mock.ingest).toHaveBeenCalledWith(
+      expect.objectContaining({ rawBuffer: raw, isStarred: true }),
+    );
+  });
+  it("persists the next page on a bounded sync", async () => {
+    for (let i = 1; i <= 10; i++)
+      mock.http.mockResolvedValueOnce(
+        Response.json({ value: [], "@odata.nextLink": graph + "page" + i }),
+      );
+    const result = await syncOutlookAccount("box", outlook, graph + "0", false);
+    expect(result.nextCursor).toBe(graph + "page10");
+    expect(mock.http).toHaveBeenCalledTimes(10);
+  });
+  it("stops if a provider yields a link outside the Graph origin", async () => {
+    mock.http.mockResolvedValueOnce(
+      Response.json({ "@odata.nextLink": "https://example.invalid/next" }),
+    );
+    await expect(syncOutlookAccount("box", outlook, graph + "0", false)).rejects.toThrow("同步链接");
+    expect(mock.http).toHaveBeenCalledTimes(1);
+  });
+  it("skips a deleted message, but retries a transient MIME failure", async () => {
+    mock.http
+      .mockResolvedValueOnce(
+        Response.json({ value: [{ id: "a" }, { id: "b" }], "@odata.deltaLink": graph + "new" }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await expect(syncOutlookAccount("box", outlook, graph + "0", true)).rejects.toThrow("503");
+    expect(mock.ingest).not.toHaveBeenCalled();
+  });
+  it("recovers an expired delta without reusing the invalid cursor", async () => {
+    mock.http
+      .mockResolvedValueOnce(new Response(null, { status: 410 }))
+      .mockResolvedValueOnce(Response.json({ "@odata.deltaLink": graph + "fresh" }))
+      .mockResolvedValueOnce(Response.json({ value: [] }));
+    const result = await syncOutlookAccount("box", outlook, graph + "expired", true);
+    expect(result.nextCursor).toBe(graph + "fresh");
+  });
+  it("retains refreshed tokens from a flag update", async () => {
+    mock.http
+      .mockResolvedValueOnce(
+        Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 3600 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const result = await updateOutlookFlags({ ...outlook, expiresAt: 0 }, "x", {
+      isRead: false,
+      isStarred: true,
+    });
+    expect(result).toMatchObject({ accessToken: "new", refreshToken: "rotated" });
+    expect(JSON.parse(mock.http.mock.calls[1][1].body)).toEqual({
+      isRead: false,
+      flag: { flagStatus: "flagged" },
+    });
+  });
+});
+
+describe("IMAP UID and cleanup", () => {
+  const cursor = JSON.stringify({ uidValidity: "41", lastUid: 50 });
+  it("avoids the reverse range trap when there is no new UID", async () => {
+    expect(await syncImapAccount("box", imap, cursor, false)).toMatchObject({
+      nextCursor: cursor,
+      fetched: 0,
+    });
+    expect(mock.imap.fetch).not.toHaveBeenCalled();
+    expect(mock.release).toHaveBeenCalledOnce();
+  });
+  it("falls back to sequence numbers after UIDVALIDITY changes", async () => {
+    mock.imap.fetch.mockReturnValue([{ uid: 50, source: raw, flags: new Set(["\\Seen"]) }]);
+    expect(
+      await syncImapAccount("box", imap, JSON.stringify({ uidValidity: "40", lastUid: 100 }), false),
+    ).toMatchObject({ inserted: 1, nextCursor: cursor });
+    expect(mock.imap.fetch.mock.calls[0][2]).toEqual({ uid: false });
+    expect(mock.ingest).toHaveBeenCalledWith(
+      expect.objectContaining({ remoteId: "41:50", isRead: true }),
+    );
+  });
+  it("never modifies a UID in a different mailbox generation", async () => {
+    await expect(updateImapFlags(imap, "40:50", { isDeleted: true })).rejects.toThrow("标识已变化");
+    expect(mock.imap.messageMove).not.toHaveBeenCalled();
+    expect(mock.release).toHaveBeenCalledOnce();
+  });
+  it("moves mail to the provider trash or fails without permanent deletion", async () => {
+    mock.imap.list
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ specialUse: "\\Trash", path: "Deleted Items" }]);
+    await expect(updateImapFlags(imap, "41:42", { isDeleted: true })).rejects.toThrow("回收站");
+    mock.imap.messageMove.mockResolvedValue(true);
+    await updateImapFlags(imap, "41:42", { isDeleted: true });
+    expect(mock.imap.messageMove).toHaveBeenCalledWith("42", "Deleted Items", { uid: true });
+  });
+  it("uses UID commands for seen and flagged states", async () => {
+    await updateImapFlags(imap, "41:50", { isRead: false, isStarred: true });
+    expect(mock.imap.messageFlagsAdd).toHaveBeenCalledWith("50", ["\\Flagged"], { uid: true });
+    expect(mock.imap.messageFlagsRemove).toHaveBeenCalledWith("50", ["\\Seen"], { uid: true });
+  });
+  it("returns a usable connection result and always logs out", async () => {
+    expect(await testImapConnection(imap)).toMatchObject({ ok: true, messageCount: 50 });
+    expect(mock.imap.logout).toHaveBeenCalledOnce();
+  });
+});

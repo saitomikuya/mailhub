@@ -1,0 +1,729 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { AlertTriangle, Eye, LockKeyhole, ShieldCheck } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { messageOf, sendJson } from "@/lib/client";
+import { ConfirmDialog } from "../confirm-dialog";
+import { Feedback, Field, Modal, SearchField, SecretField, Spinner } from "../ui";
+import { Preview, usePreview } from "./preview";
+import {
+  defaults,
+  getPayload,
+  hasFilter,
+  initialDraft,
+  localDate,
+  permissionLabel,
+  scopeFor,
+  type Box,
+  type Draft,
+  type EditorSource,
+  type Rule,
+} from "./model";
+
+function AccountPicker({
+  boxes,
+  ids,
+  change,
+}: {
+  boxes: Box[];
+  ids: string[];
+  change: (ids: string[]) => void;
+}) {
+  const [q, setQ] = useState("");
+  const missing = ids.filter((id) => !boxes.some((box) => box.id === id));
+  const list = boxes.filter((box) =>
+    [box.email, box.displayName, box.groupName].some((s) =>
+      s.toLowerCase().includes(q.toLowerCase().trim()),
+    ),
+  );
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-2 flex w-full items-center gap-2 text-[13px] font-medium text-slate-700">
+        邮箱 <span className="text-xs font-normal text-quiet">已选 {ids.length}</span>
+        {ids.length > 0 && (
+          <button type="button" className="link ml-auto text-xs" onClick={() => change([])}>
+            清空选择
+          </button>
+        )}
+      </legend>
+      {boxes.length > 6 && (
+        <SearchField
+          className="mb-2"
+          placeholder="按分组、名称或地址搜索"
+          value={q}
+          onChange={setQ}
+          label="搜索邮箱"
+        />
+      )}
+      <div
+        data-sensitive=""
+        className="custom-scrollbar max-h-40 overflow-y-auto rounded-xl border border-line p-1"
+      >
+        {list.map((a) => {
+          const on = ids.includes(a.id);
+          return (
+            <label
+              key={a.id}
+              className={cn(
+                "choice min-h-[36px] rounded-lg px-2.5 py-1.5 hover:bg-slate-50",
+                on && "bg-[#eef3ff] text-[#294cba] hover:bg-[#e8efff]",
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={on}
+                onChange={() => change(on ? ids.filter((id) => id !== a.id) : [...ids, a.id])}
+              />
+              <span className="truncate" title={a.email}>
+                {a.email}
+              </span>
+              {a.displayName !== a.email.split("@")[0] && a.displayName !== a.email && (
+                <span className="ml-auto max-w-[36%] shrink-0 truncate text-xs text-quiet">
+                  {a.displayName}
+                </span>
+              )}
+            </label>
+          );
+        })}
+        {!list.length && <p className="hint px-2 py-3">没有匹配的邮箱</p>}
+      </div>
+      {!!missing.length && (
+        <button
+          type="button"
+          className="link mt-2 text-red-700"
+          onClick={() => change(ids.filter((id) => !missing.includes(id)))}
+        >
+          移除 {missing.length} 个已失效的邮箱
+        </button>
+      )}
+    </fieldset>
+  );
+}
+
+const windowOptions = [
+  ["15", "最近 15 分钟"],
+  ["30", "最近 30 分钟"],
+  ["120", "最近 2 小时"],
+  ["1440", "最近 24 小时"],
+  ["10080", "最近 7 天"],
+  ["43200", "最近 30 天"],
+  ["", "不限时间"],
+];
+const expiryOptions = [
+  [1, "1 小时"],
+  [24, "1 天"],
+  [168, "7 天"],
+  [0, "长期"],
+] as const;
+
+export function ShareEditor({
+  start,
+  boxes,
+  onClose,
+  onSaved,
+}: {
+  start: EditorSource;
+  boxes: Box[];
+  onClose: () => void;
+  onSaved: (rule: Rule, created: boolean) => void;
+}) {
+  const { source, rule, preset } = start;
+  const sourceId = rule?.sourceEmailId || source?.id || undefined;
+  const [draft, setDraft] = useState(() => initialDraft(start, boxes));
+  const [customWindow, setCustomWindow] = useState(
+    !windowOptions.some(([value]) => value === draft.timeWindowMinutes),
+  );
+  const [customExpiry, setCustomExpiry] = useState(!!draft.expiresAt);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const previewRef = useRef<HTMLDivElement>(null);
+  const scope = scopeFor(draft, sourceId);
+  const broad = !draft.single && !hasFilter(scope.whitelistConfig);
+  const preview = usePreview(draft.accountIds.length ? JSON.stringify(scope) : null);
+  const otp = draft.mode === "OTP";
+  const expiration = !!draft.expiresAt && !(new Date(draft.expiresAt).getTime() > Date.now());
+  const blocked = draft.single && preview.data && !preview.data.summary.matchedWithinWindow;
+  const error = failure || preview.error || (blocked ? "这封邮件未通过筛选，请查看分享预览。" : "");
+  function patch(next: Partial<Draft>) {
+    setDraft((prev) => ({ ...prev, ...next }));
+    setFailure("");
+  }
+  function set<K extends keyof Draft>(key: K, value: Draft[K]) {
+    patch({ [key]: value });
+  }
+  function changeMode(mode: Draft["mode"]) {
+    if (draft.mode === mode) return;
+    patch(defaults(mode));
+    setCustomWindow(false);
+  }
+  function switchSource(single: boolean) {
+    if (draft.single === single || !source) return;
+    patch({
+      single,
+      accountIds: [source.accountId],
+      senders: single ? "" : source.fromAddress,
+      subjectKeywords: "",
+      subjectRegex: "",
+      bodyKeywords: "",
+      maxItems: otp ? "10" : "50",
+      timeWindowMinutes: otp ? "30" : "",
+    });
+  }
+  function submit() {
+    if (!draft.name.trim()) {
+      setFailure("请填写分享名称");
+      return;
+    }
+    if (!draft.accountIds.length) {
+      setFailure("请至少选择一个邮箱");
+      return;
+    }
+    if (draft.locked && (!rule?.hasPasscode || draft.passcode) && draft.passcode.trim().length < 4) {
+      setFailure("访问口令至少 4 位");
+      return;
+    }
+    if (expiration) {
+      setFailure("链接到期时间应晚于现在");
+      return;
+    }
+    if (!preview.data || blocked) return;
+    const cautions = [
+      broad &&
+        "没有设置发件人或关键词限制。所选邮箱中符合时间范围的所有邮件都可能展示，包括之后收到的邮件。",
+      rule?.hasPasscode && !draft.locked && "将移除访问口令，持有链接的人都能访问。",
+      !draft.useDefault && "已关闭敏感邮件过滤，重置密码等内容也可能展示。",
+      draft.allowActionLinks &&
+        !draft.blockSensitiveLinks &&
+        "已关闭敏感链接屏蔽，更改密码等操作链接也可能向访客展示。",
+      draft.allowDownloadEml && "EML 为完整原件，包含邮件头、收件人和所有附件。",
+    ].filter(Boolean);
+    if (cautions.length) setConfirmation(cautions.join("\n\n"));
+    else void save();
+  }
+  async function save() {
+    if (busy) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      const payload = getPayload(draft, sourceId, rule);
+      const saved = await sendJson<{ rule: Rule }>(
+        rule ? "/api/shares/" + rule.id : "/api/shares",
+        payload,
+        rule ? "PATCH" : "POST",
+      );
+      onSaved(saved.rule, !rule);
+    } catch (e) {
+      setFailure(messageOf(e));
+    } finally {
+      setBusy(false);
+      setConfirmation("");
+    }
+  }
+  return (
+    <>
+      <Modal
+        title={rule ? "编辑分享" : source ? "分享邮件" : preset ? preset.label : "新建分享"}
+        onClose={onClose}
+        busy={busy}
+        className="sm:w-[640px] lg:w-[900px]"
+        dismiss={false}
+        footer={
+          <>
+            {error && <Feedback className="max-h-24 w-full overflow-y-auto text-xs" error={error} />}
+            <button
+              type="button"
+              className="btn btn-plain mr-auto px-1 text-accent lg:hidden"
+              onClick={() => previewRef.current?.scrollIntoView({ block: "start" })}
+            >
+              <Eye />
+              预览{preview.data ? " " + preview.data.summary.matchedWithinWindow : ""}
+            </button>
+            <button
+              type="button"
+              className="btn hidden sm:inline-flex"
+              disabled={busy}
+              onClick={onClose}
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form="share-editor"
+              className="btn btn-primary"
+              disabled={busy || preview.busy || !!preview.error || !!blocked}
+            >
+              {(busy || preview.busy) && <Spinner />}
+              {rule ? "保存修改" : "创建分享"}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="share-editor"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+          autoComplete="off"
+        >
+          <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_292px]">
+            <fieldset className="min-w-0 space-y-4" disabled={busy}>
+              {source && (
+                <div className="space-y-2.5">
+                  <div
+                    className="rounded-xl border border-[#dbe5ff] bg-[#f5f8ff] p-3 text-[13px]"
+                    data-sensitive=""
+                  >
+                    <p className="line-clamp-2 break-anywhere font-medium">
+                      {source.subject || "（无主题）"}
+                    </p>
+                    <p className="hint mt-1 truncate">
+                      {source.fromAddress} → {source.accountEmail}
+                    </p>
+                  </div>
+                  {!rule && source.fromAddress && (
+                    <div className="segmented">
+                      <button
+                        type="button"
+                        aria-pressed={draft.single}
+                        onClick={() => switchSource(true)}
+                      >
+                        仅这封邮件
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={!draft.single}
+                        onClick={() => switchSource(false)}
+                      >
+                        同一发件人
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <Field label="分享名称">
+                <input
+                  className="control"
+                  required
+                  maxLength={100}
+                  placeholder="访客看到的标题"
+                  value={draft.name}
+                  onChange={(e) => set("name", e.target.value)}
+                />
+              </Field>
+              <div className="segmented">
+                <button type="button" aria-pressed={otp} onClick={() => changeMode("OTP")}>
+                  验证码
+                </button>
+                <button type="button" aria-pressed={!otp} onClick={() => changeMode("RECEIPT")}>
+                  邮件与收据
+                </button>
+              </div>
+              {!draft.single && (
+                <>
+                  <AccountPicker
+                    boxes={boxes}
+                    ids={draft.accountIds}
+                    change={(v) => set("accountIds", v)}
+                  />
+                  <details className="fold" open={!preset || undefined}>
+                    <summary>
+                      发件人与主题
+                      {preset && (
+                        <span className="ml-1 truncate text-xs text-quiet">
+                          {draft.senders || draft.subjectKeywords || "不限"}
+                        </span>
+                      )}
+                    </summary>
+                    <div>
+                      <Field label="发件地址或域名">
+                        <input
+                          className="control"
+                          placeholder="例如 example.com，多个用逗号分隔"
+                          value={draft.senders}
+                          onChange={(e) => set("senders", e.target.value)}
+                        />
+                      </Field>
+                      <Field label="主题包含" hint="同一栏匹配任一项即可，不同栏需同时满足。">
+                        <input
+                          className="control"
+                          placeholder="多个关键词用逗号分隔"
+                          value={draft.subjectKeywords}
+                          onChange={(e) => set("subjectKeywords", e.target.value)}
+                        />
+                      </Field>
+                    </div>
+                  </details>
+                  {broad && draft.accountIds.length > 0 && (
+                    <div className="flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+                      <AlertTriangle className="mt-0.5 size-4" />
+                      未限制发件人或内容，后续邮件也可能公开。
+                    </div>
+                  )}
+                  <div className="grid grid-cols-[minmax(0,1fr)_96px] gap-3">
+                    <Field label="邮件范围">
+                      <select
+                        className="control"
+                        value={customWindow ? "custom" : draft.timeWindowMinutes}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setCustomWindow(v === "custom");
+                          set("timeWindowMinutes", v === "custom" ? "60" : v);
+                        }}
+                      >
+                        {windowOptions.map(([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                        <option value="custom">自定义</option>
+                      </select>
+                    </Field>
+                    <Field label="最多显示">
+                      <input
+                        type="number"
+                        required
+                        min="1"
+                        max="200"
+                        className="control"
+                        value={draft.maxItems}
+                        onChange={(e) => set("maxItems", e.target.value)}
+                      />
+                    </Field>
+                    {customWindow && (
+                      <Field label="最近多少分钟" className="col-span-2">
+                        <input
+                          className="control"
+                          type="number"
+                          required
+                          min={1}
+                          max={525600}
+                          value={draft.timeWindowMinutes}
+                          onChange={(e) => set("timeWindowMinutes", e.target.value)}
+                        />
+                      </Field>
+                    )}
+                  </div>
+                </>
+              )}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="share-expiry" className="text-[13px] font-medium text-slate-700">
+                    链接有效期
+                  </label>
+                  <div className="flex gap-1">
+                    {expiryOptions.map(([hours, label]) => (
+                      <button
+                        key={hours}
+                        type="button"
+                        className={cn(
+                          "rounded-md px-2 py-1 text-xs font-medium text-quiet hover:bg-[#eef3ff] hover:text-accent",
+                          !hours && !draft.expiresAt && "bg-[#eef3ff] text-accent",
+                        )}
+                        onClick={() => {
+                          set("expiresAt", hours ? localDate(Date.now() + hours * 3600000) : "");
+                          setCustomExpiry(!!hours);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {customExpiry ? (
+                  <input
+                    aria-invalid={expiration}
+                    id="share-expiry"
+                    className="control max-w-full"
+                    type="datetime-local"
+                    value={draft.expiresAt}
+                    onChange={(e) => set("expiresAt", e.target.value)}
+                  />
+                ) : (
+                  <button
+                    id="share-expiry"
+                    type="button"
+                    className="link text-xs"
+                    onClick={() => setCustomExpiry(true)}
+                  >
+                    自定义到期时间
+                  </button>
+                )}
+                {expiration && <p className="hint text-red-700">已过期，请设置未来的时间。</p>}
+              </div>
+              <label className="choice">
+                <input
+                  type="checkbox"
+                  checked={draft.locked}
+                  onChange={(e) => patch({ locked: e.target.checked, passcode: "" })}
+                />
+                <LockKeyhole className="size-4 text-quiet" />
+                需要访问口令
+              </label>
+              {draft.locked && (
+                <SecretField
+                  label="访问口令"
+                  value={draft.passcode}
+                  setValue={(v) => set("passcode", v)}
+                  required={!rule?.hasPasscode}
+                  minLength={4}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  placeholder={rule?.hasPasscode ? "留空保持原口令" : "至少 4 位，请单独发给访客"}
+                />
+              )}
+              <details className="fold" open={draft.allowActionLinks || undefined}>
+                <summary>查看与下载权限</summary>
+                <div>
+                  <div className="space-y-1.5">
+                    <label className="choice">
+                      <input
+                        type="checkbox"
+                        checked={draft.allowRawBody}
+                        onChange={(e) =>
+                          patch({
+                            allowRawBody: e.target.checked,
+                            ...(!e.target.checked && {
+                              allowDownloadPdf: false,
+                              allowDownloadEml: false,
+                            }),
+                          })
+                        }
+                      />
+                      允许查看邮件正文（原文）
+                    </label>
+                    {!draft.allowRawBody && (
+                      <p className="hint pl-6">关闭后仅显示验证码或摘要，更安全。</p>
+                    )}
+                  </div>
+                  <div className="space-y-2.5">
+                    <label className="choice">
+                      <input
+                        type="checkbox"
+                        checked={draft.allowActionLinks}
+                        onChange={(e) => set("allowActionLinks", e.target.checked)}
+                      />
+                      显示操作按钮（如「获取代码」）
+                    </label>
+                    {draft.allowActionLinks && (
+                      <div className="space-y-3 rounded-xl border border-line bg-slate-50/70 p-3">
+                        <Field label="按钮文字包含">
+                          <input
+                            className="control"
+                            placeholder="例如 获取代码，Get Code，多个用逗号分隔"
+                            value={draft.linkLabels}
+                            onChange={(e) => set("linkLabels", e.target.value)}
+                          />
+                        </Field>
+                        <label className="choice">
+                          <input
+                            type="checkbox"
+                            checked={draft.blockSensitiveLinks}
+                            onChange={(e) => set("blockSensitiveLinks", e.target.checked)}
+                          />
+                          自动屏蔽改密、安全设置、帮助与退订等敏感链接
+                        </label>
+                        <details
+                          className="fold"
+                          open={
+                            !!(
+                              draft.linkUrls ||
+                              draft.maxActionLinks ||
+                              draft.linkExclude ||
+                              draft.linkRegex
+                            ) || undefined
+                          }
+                        >
+                          <summary>更多按钮规则</summary>
+                          <div>
+                            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_132px]">
+                              <Field label="链接地址包含">
+                                <input
+                                  className="control"
+                                  placeholder="可选，例如 travel/verify，多个用逗号分隔"
+                                  value={draft.linkUrls}
+                                  onChange={(e) => set("linkUrls", e.target.value)}
+                                />
+                              </Field>
+                              <Field label="最多显示按钮数">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={5}
+                                  className="control"
+                                  placeholder="不限（最多 5 个）"
+                                  value={draft.maxActionLinks}
+                                  onChange={(e) => set("maxActionLinks", e.target.value)}
+                                />
+                              </Field>
+                            </div>
+                            <Field label="排除按钮或链接关键词">
+                              <input
+                                className="control"
+                                placeholder="可选，如 更改密码，password，多个用逗号分隔"
+                                value={draft.linkExclude}
+                                onChange={(e) => set("linkExclude", e.target.value)}
+                              />
+                            </Field>
+                            <Field label="按钮/链接匹配正则">
+                              <input
+                                className="control font-mono"
+                                maxLength={200}
+                                value={draft.linkRegex}
+                                onChange={(e) => set("linkRegex", e.target.value)}
+                              />
+                            </Field>
+                          </div>
+                        </details>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-x-5 gap-y-3">
+                    <label className="choice">
+                      <input
+                        type="checkbox"
+                        disabled={!draft.allowRawBody}
+                        checked={draft.allowRawBody && draft.allowDownloadPdf}
+                        onChange={(e) => set("allowDownloadPdf", e.target.checked)}
+                      />
+                      导出 PDF
+                    </label>
+                    <label className="choice">
+                      <input
+                        type="checkbox"
+                        disabled={!draft.allowRawBody}
+                        checked={draft.allowRawBody && draft.allowDownloadEml}
+                        onChange={(e) => set("allowDownloadEml", e.target.checked)}
+                      />
+                      下载 EML
+                    </label>
+                    <label className="choice">
+                      <input
+                        type="checkbox"
+                        checked={draft.allowDownloadAttachments}
+                        onChange={(e) => set("allowDownloadAttachments", e.target.checked)}
+                      />
+                      下载附件
+                    </label>
+                  </div>
+                  {draft.allowDownloadEml && (
+                    <p className="hint text-amber-800">原始 EML 包含全部附件和收件信息。</p>
+                  )}
+                </div>
+              </details>
+              <details className="fold">
+                <summary>高级筛选与说明</summary>
+                <div>
+                  <label className="choice">
+                    <input
+                      type="checkbox"
+                      checked={draft.useDefault}
+                      onChange={(e) => set("useDefault", e.target.checked)}
+                    />
+                    拦截重置密码、安全提醒等敏感邮件
+                  </label>
+                  <Field label="拦截关键词">
+                    <textarea
+                      rows={2}
+                      className="control resize-y"
+                      value={draft.blacklist}
+                      placeholder="匹配主题或正文，多个用逗号分隔"
+                      onChange={(e) => set("blacklist", e.target.value)}
+                    />
+                  </Field>
+                  <Field label="拦截正则">
+                    <input
+                      className="control font-mono"
+                      maxLength={200}
+                      value={draft.blacklistRegex}
+                      onChange={(e) => set("blacklistRegex", e.target.value)}
+                    />
+                  </Field>
+                  {!draft.single && (
+                    <>
+                      <Field label="正文包含">
+                        <input
+                          className="control"
+                          value={draft.bodyKeywords}
+                          onChange={(e) => set("bodyKeywords", e.target.value)}
+                          placeholder="多个关键词用逗号分隔"
+                        />
+                      </Field>
+                      <Field label="主题匹配正则">
+                        <input
+                          className="control font-mono"
+                          maxLength={200}
+                          value={draft.subjectRegex}
+                          onChange={(e) => set("subjectRegex", e.target.value)}
+                        />
+                      </Field>
+                      <Field label="刷新间隔（秒）">
+                        <input
+                          type="number"
+                          className="control"
+                          min="5"
+                          max="300"
+                          required
+                          value={draft.cooldown}
+                          onChange={(e) => set("cooldown", e.target.value)}
+                        />
+                      </Field>
+                    </>
+                  )}
+                  {otp && (
+                    <Field label="验证码提取正则" hint={"用括号标出验证码，如 code[:：]\\s*(\\d{6})"}>
+                      <input
+                        className="control font-mono"
+                        maxLength={200}
+                        value={draft.customExtractRegex}
+                        onChange={(e) => set("customExtractRegex", e.target.value)}
+                      />
+                    </Field>
+                  )}
+                  <Field label="分享说明">
+                    <textarea
+                      className="control resize-y"
+                      rows={2}
+                      value={draft.description}
+                      maxLength={300}
+                      placeholder="可选，访客可见"
+                      onChange={(e) => set("description", e.target.value)}
+                    />
+                  </Field>
+                </div>
+              </details>
+            </fieldset>
+            <div className="min-w-0 space-y-3 lg:sticky lg:top-0" ref={previewRef}>
+              <div className="space-y-1 rounded-xl border border-line p-4">
+                <strong className="flex items-center gap-2 text-[13px] font-semibold">
+                  <ShieldCheck className="size-4 text-emerald-700" />
+                  {draft.single ? "仅分享这一封" : "持续匹配新邮件"}
+                </strong>
+                <p className="hint">访客可见主题、发件人和{permissionLabel(draft)}</p>
+                <p className="hint">
+                  {draft.locked ? "凭口令查看" : "持有链接即可查看"}
+                  {draft.useDefault ? " · 已开启敏感过滤" : ""}
+                </p>
+              </div>
+              <Preview preview={preview} otp={otp} />
+            </div>
+          </div>
+        </form>
+      </Modal>
+      {confirmation && (
+        <ConfirmDialog
+          open
+          title="确认分享范围"
+          description={confirmation}
+          variant="warning"
+          confirmText="确认分享"
+          loading={busy}
+          onCancel={() => setConfirmation("")}
+          onConfirm={save}
+        />
+      )}
+    </>
+  );
+}

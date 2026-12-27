@@ -1,0 +1,82 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mailhub-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mailhub}
+      POSTGRES_USER: ${POSTGRES_USER:-mailhub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mailhub_change_me}
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mailhub} -d ${POSTGRES_DB:-mailhub}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
+
+  web:
+    image: ${MAILHUB_IMAGE:-saitomikuya/mailhub:latest}
+    # 如需本地源码构建，取消下面注释：
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
+    container_name: mailhub-web
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      TZ: Asia/Shanghai
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mailhub}:${POSTGRES_PASSWORD:-mailhub_change_me}@postgres:5432/${POSTGRES_DB:-mailhub}
+      DATA_DIR: /data
+      PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: /usr/bin/chromium
+      NODE_OPTIONS: "--max-old-space-size=384"
+    volumes:
+      - ./data:/data
+    ports:
+      - "${WEB_PORT_BIND:-127.0.0.1:3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    mem_limit: 900m
+
+  worker:
+    image: ${MAILHUB_IMAGE:-saitomikuya/mailhub:latest}
+    container_name: mailhub-worker
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      TZ: Asia/Shanghai
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mailhub}:${POSTGRES_PASSWORD:-mailhub_change_me}@postgres:5432/${POSTGRES_DB:-mailhub}
+      DATA_DIR: /data
+      AUTO_MIGRATE: "true"
+      NODE_OPTIONS: "--max-old-space-size=256"
+    volumes:
+      - ./data:/data
+    command: ["node", "dist-worker/worker/index.js"]
+    mem_limit: 400m
+
+  # 可选：内置 Caddy 自动申请 HTTPS 证书（取消注释并修改 Caddyfile）
+  # caddy:
+  #   image: caddy:2-alpine
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  #     - ./caddy/data:/data
+  #     - ./caddy/config:/config
+  #   depends_on:
+  #     - web

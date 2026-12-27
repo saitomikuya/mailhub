@@ -1,0 +1,271 @@
+import { desc, eq, inArray, and, gte, ilike, or, sql, type SQL } from "drizzle-orm";
+import { getDb } from "@/db";
+import {
+  attachments,
+  emails,
+  shareAccessLogs,
+  type ExtractedEmailData,
+  type ShareAction,
+  type ShareRule,
+} from "@/db/schema";
+import { extractEmailData, filterActionLinks, hasCustomActionLinkFilter } from "./extractor";
+import { evaluateEmailAgainstRule, type EvaluatableRule } from "./rules";
+import { cleanSnippet } from "./sanitizer";
+
+export { getActiveRuleByToken } from "./share-access";
+
+export function buildPublicRulePayload(rule: ShareRule, cooldownRemainingSec: number) {
+  return {
+    name: rule.name,
+    single: Boolean(rule.sourceEmailId),
+    expiresAt: rule.expiresAt ? rule.expiresAt.toISOString() : null,
+    version: rule.updatedAt.toISOString(),
+    description: rule.description,
+    mode: rule.mode,
+    timeWindowMinutes: rule.timeWindowMinutes,
+    allowRawBody: rule.allowRawBody,
+    allowActionLinks: rule.allowActionLinks,
+    allowDownloadEml: rule.allowRawBody && rule.allowDownloadEml,
+    allowDownloadPdf: rule.allowRawBody && rule.allowDownloadPdf,
+    allowDownloadAttachments: rule.allowDownloadAttachments,
+    refreshCooldownSec: rule.refreshCooldownSec,
+    cooldownRemainingSec,
+  };
+}
+
+function escapeLike(input: string): string {
+  return input.replace(/[\\%_]/g, "\\$&");
+}
+
+function normalizeWhitelistValues(items?: string[]): string[] {
+  if (!items?.length) return [];
+  return items.map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+export async function logShareAccess(params: {
+  ruleId: string;
+  action: ShareAction;
+  emailId?: string | null;
+  clientIp: string;
+  userAgent: string;
+}): Promise<void> {
+  try {
+    const db = getDb();
+    await db.insert(shareAccessLogs).values({
+      ruleId: params.ruleId,
+      action: params.action,
+      emailId: params.emailId ?? null,
+      clientIp: params.clientIp.slice(0, 128),
+      userAgent: params.userAgent.slice(0, 500),
+    });
+  } catch (err) {
+    console.error("[share-audit] failed to log access:", err);
+  }
+}
+
+export interface PublicEmailDTO {
+  id: string;
+  fromAddress: string;
+  fromName: string;
+  subject: string;
+  snippet: string;
+  receivedAt: string;
+  extractedData: ExtractedEmailData;
+  htmlBodySanitized?: string;
+  textBody?: string;
+  hasRawEml: boolean;
+  attachments: Array<{
+    id: string;
+    filename: string;
+    contentType: string;
+    sizeBytes: number;
+  }>;
+}
+
+export const SHARE_SCAN_LIMIT = 200;
+
+export async function getRuleCandidates(
+  rule: EvaluatableRule,
+  includeHtml = false,
+  ignoreWindow = false,
+  preFilterWhitelist = false,
+) {
+  if (!rule.accountIds?.length) return [];
+  const conditions: SQL[] = [
+    inArray(emails.accountId, rule.accountIds),
+    eq(emails.isDeleted, false),
+  ];
+  if (rule.sourceEmailId) {
+    conditions.push(eq(emails.id, rule.sourceEmailId));
+  }
+  if (!ignoreWindow && rule.timeWindowMinutes) {
+    conditions.push(
+      gte(emails.receivedAt, new Date(Date.now() - rule.timeWindowMinutes * 60_000)),
+    );
+  }
+  if (preFilterWhitelist && rule.whitelistConfig) {
+    const wl = rule.whitelistConfig;
+    const domains = normalizeWhitelistValues(wl.senderDomains).map((d) => d.replace(/^@/, ""));
+    const senderEmails = normalizeWhitelistValues(wl.senderEmails);
+    if (domains.length > 0 || senderEmails.length > 0) {
+      const senderPreds: SQL[] = [];
+      for (const e of senderEmails) {
+        senderPreds.push(sql`lower(trim(${emails.fromAddress})) = ${e}`);
+      }
+      for (const d of domains) {
+        const atPattern = `%@${escapeLike(d)}`;
+        const dotPattern = `%.${escapeLike(d)}`;
+        senderPreds.push(sql`lower(trim(${emails.fromAddress})) LIKE ${atPattern}`);
+        senderPreds.push(sql`lower(trim(${emails.fromAddress})) LIKE ${dotPattern}`);
+      }
+      const senderOr = or(...senderPreds);
+      if (senderOr) conditions.push(senderOr);
+    }
+
+    const subjectKeywords = normalizeWhitelistValues(wl.subjectKeywords);
+    if (subjectKeywords.length > 0) {
+      const kwPreds = subjectKeywords.map((kw) => ilike(emails.subject, `%${escapeLike(kw)}%`));
+      const kwOr = or(...kwPreds);
+      if (kwOr) conditions.push(kwOr);
+    }
+  }
+  return getDb()
+    .select({
+      id: emails.id,
+      accountId: emails.accountId,
+      fromAddress: emails.fromAddress,
+      fromName: emails.fromName,
+      subject: emails.subject,
+      snippet: emails.snippet,
+      textBody: emails.textBody,
+      htmlBodySanitized: includeHtml ? emails.htmlBodySanitized : sql<string>`''`,
+      extractedData: emails.extractedData,
+      rawEmlPath: emails.rawEmlPath,
+      receivedAt: emails.receivedAt,
+      isDeleted: emails.isDeleted,
+    })
+    .from(emails)
+    .where(and(...conditions))
+    .orderBy(desc(emails.receivedAt), desc(emails.id))
+    .limit(SHARE_SCAN_LIMIT);
+}
+
+async function visibleRows(rule: ShareRule, includeHtml = false) {
+  const rows = await getRuleCandidates(rule, includeHtml, false, true);
+  const now = new Date();
+  const visible = [];
+  for (const row of rows) {
+    if (evaluateEmailAgainstRule(row, rule, now).allowed) visible.push(row);
+    if (visible.length >= rule.maxItems) break;
+  }
+  return visible;
+}
+
+export async function getFilteredPublicEmails(
+  rule: ShareRule,
+  options: { q?: string; summary?: boolean } = {},
+): Promise<PublicEmailDTO[]> {
+  const db = getDb();
+  const q = options.q?.trim().toLowerCase() ?? "";
+  const needHtml =
+    (rule.allowRawBody && !options.summary) ||
+    (rule.allowActionLinks && hasCustomActionLinkFilter(rule.actionLinkConfig)) ||
+    Boolean(rule.customExtractRegex);
+  // Scope and limit come before search. A hidden snippet never influences matches.
+  const visible = await visibleRows(rule, needHtml);
+  const sliced = visible.filter((row) => {
+    if (!q) return true;
+    const summary = rule.mode === "RECEIPT" ? row.extractedData?.receiptSummary : undefined;
+    const text = [
+      row.subject,
+      row.fromAddress,
+      row.fromName,
+      summary?.orderId,
+      summary?.amount,
+      rule.allowRawBody ? cleanSnippet(row.snippet) : "",
+    ].join(" ");
+    return text.toLowerCase().includes(q);
+  });
+  if (!sliced.length) return [];
+
+  const attMap = new Map<
+    string,
+    Array<{ id: string; filename: string; contentType: string; sizeBytes: number }>
+  >();
+
+  if (rule.allowDownloadAttachments) {
+    const ids = sliced.map((e) => e.id);
+    const attRows = await db
+      .select({
+        id: attachments.id,
+        emailId: attachments.emailId,
+        filename: attachments.filename,
+        contentType: attachments.contentType,
+        sizeBytes: attachments.sizeBytes,
+        isInline: attachments.isInline,
+      })
+      .from(attachments)
+      .where(inArray(attachments.emailId, ids));
+
+    for (const att of attRows) {
+      if (att.isInline) continue;
+      const list = attMap.get(att.emailId) ?? [];
+      list.push({
+        id: att.id,
+        filename: att.filename,
+        contentType: att.contentType,
+        sizeBytes: att.sizeBytes,
+      });
+      attMap.set(att.emailId, list);
+    }
+  }
+
+  return sliced.map((row) => {
+    // Re-run custom extraction regex if configured on the rule
+    const extracted = rule.customExtractRegex
+      ? extractEmailData({
+          fromAddress: row.fromAddress,
+          subject: row.subject,
+          textBody: row.textBody,
+          htmlBody: row.htmlBodySanitized,
+          customRegex: rule.customExtractRegex,
+        })
+      : row.extractedData;
+
+    const dto: PublicEmailDTO = {
+      id: row.id,
+      fromAddress: row.fromAddress,
+      fromName: row.fromName,
+      subject: row.subject,
+      snippet: rule.allowRawBody ? cleanSnippet(row.snippet) : "",
+      receivedAt: row.receivedAt.toISOString(),
+      extractedData: {
+        platform: extracted?.platform,
+        codes: rule.mode === "OTP" ? (extracted?.codes ?? []) : [],
+        actionLinks: rule.allowActionLinks
+          ? filterActionLinks({
+              extractedLinks: extracted?.actionLinks ?? [],
+              htmlBody: row.htmlBodySanitized,
+              textBody: row.textBody,
+              config: rule.actionLinkConfig,
+            })
+          : [],
+        receiptSummary: rule.mode === "RECEIPT" ? extracted?.receiptSummary : undefined,
+      },
+      hasRawEml: rule.allowRawBody && rule.allowDownloadEml && Boolean(row.rawEmlPath),
+      attachments: rule.allowDownloadAttachments ? (attMap.get(row.id) ?? []) : [],
+    };
+
+    if (rule.allowRawBody && !options.summary) {
+      dto.htmlBodySanitized = row.htmlBodySanitized;
+      dto.textBody = row.textBody;
+    }
+
+    return dto;
+  });
+}
+
+export async function verifyPublicEmailAccess(rule: ShareRule, emailId: string) {
+  const visible = await visibleRows(rule);
+  return visible.find((row) => row.id === emailId) ?? null;
+}

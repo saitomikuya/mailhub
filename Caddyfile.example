@@ -1,0 +1,50 @@
+# 方式 A：使用 docker-compose.yml 内置 Caddy 服务（80/443 空闲）
+mail.example.com {
+    encode gzip zstd
+
+    # 重要：SSE 实时推送禁用缓冲
+    handle /api/events* {
+        reverse_proxy web:3000 {
+            flush_interval -1
+        }
+    }
+
+    handle /api/public/*/stream* {
+        reverse_proxy web:3000 {
+            flush_interval -1
+        }
+    }
+
+    handle {
+        reverse_proxy web:3000
+    }
+}
+
+# 方式 B：服务器已有宿主机或独立 Docker Caddy（network_mode: host）
+# 追加到原有 Caddyfile，并将上游改为 127.0.0.1:3000：
+#
+# mail.example.com {
+#     # 若全局启用了 auto_https disable_certs，请显式指定证书路径：
+#     # tls /certs/example.com/fullchain.pem /certs/example.com/privkey.pem
+#     encode gzip zstd
+#
+#     handle /api/events* {
+#         reverse_proxy 127.0.0.1:3000 {
+#             flush_interval -1
+#             header_up X-Real-IP {client_ip}
+#         }
+#     }
+#
+#     handle /api/public/*/stream* {
+#         reverse_proxy 127.0.0.1:3000 {
+#             flush_interval -1
+#             header_up X-Real-IP {client_ip}
+#         }
+#     }
+#
+#     handle {
+#         reverse_proxy 127.0.0.1:3000 {
+#             header_up X-Real-IP {client_ip}
+#         }
+#     }
+# }

@@ -1,0 +1,9 @@
+name = "mailhub-email-inbound"
+main = "email-worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+MAILHUB_WEBHOOK_URL = "https://mail.example.com/api/inbound/cloudflare"
+
+# 通过以下命令设置密钥（不要明文提交到 Git）：
+# wrangler secret put INBOUND_WEBHOOK_SECRET

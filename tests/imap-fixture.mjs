@@ -1,0 +1,84 @@
+// Minimal loopback mailbox used only by the integration suite. No provider login.
+import net from "node:net";
+import { once } from "node:events";
+
+export async function imapFixture() {
+  const connections = new Set();
+  const changes = [];
+  const raw = [
+    "From: Sample <team@example.invalid>",
+    "To: fixtures@example.invalid",
+    "Message-ID: <one@example.invalid>",
+    "Subject: Loopback mailbox",
+    "Date: " + new Date().toUTCString(),
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    "Synthetic mail",
+  ].join("\r\n");
+  const server = net.createServer((socket) => {
+    connections.add(socket);
+    socket.on("close", () => connections.delete(socket));
+    socket.on("error", () => socket.destroy());
+    const line = (s) => socket.write(s + "\r\n");
+    const capability = "IMAP4rev1 IDLE MOVE SPECIAL-USE";
+    line("* OK [CAPABILITY " + capability + "] fixture");
+    let buffer = "",
+      idle;
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      let end;
+      while ((end = buffer.indexOf("\r\n")) >= 0) {
+        const cmd = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (cmd === "DONE") {
+          line(idle + " OK IDLE complete");
+          continue;
+        }
+        const [tag, command] = cmd.split(" ");
+        const op = command.toUpperCase();
+        if (op === "CAPABILITY") line("* CAPABILITY " + capability);
+        else if (op === "LOGIN") {
+          if (cmd.includes("rejected-credential")) {
+            line(tag + " NO [AUTHENTICATIONFAILED] invalid credential");
+            continue;
+          }
+        } else if (op === "LIST" || op === "LSUB") {
+          line('* LIST (\\HasNoChildren) "/" "INBOX"');
+          if (!cmd.toUpperCase().endsWith("INBOX")) line('* LIST (\\HasNoChildren \\Trash) "/" "Trash"');
+        } else if (op === "SELECT" || op === "EXAMINE") {
+          line("* 1 EXISTS");
+          line("* 0 RECENT");
+          line("* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)");
+          line("* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted)]");
+          line("* OK [UIDVALIDITY 101]");
+          line("* OK [UIDNEXT 2]");
+        } else if (op === "IDLE") {
+          idle = tag;
+          line("+ idling");
+          continue;
+        } else if (op === "FETCH" || cmd.includes(" UID FETCH ")) {
+          line("* 1 FETCH (UID 1 FLAGS () BODY[] {" + Buffer.byteLength(raw) + "}\r\n" + raw + ")");
+        } else if (cmd.includes(" STORE ") || cmd.includes(" MOVE ")) {
+          changes.push(cmd.replace(/^\S+ /, ""));
+        } else if (op === "LOGOUT") {
+          line("* BYE");
+          line(tag + " OK logout");
+          socket.end();
+          continue;
+        }
+        line(tag + " OK " + (op === "SELECT" || op === "EXAMINE" ? "[READ-WRITE] " : "") + op + " done");
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    port: server.address().port,
+    changes,
+    close() {
+      for (const socket of connections) socket.destroy();
+      server.close();
+    },
+  };
+}

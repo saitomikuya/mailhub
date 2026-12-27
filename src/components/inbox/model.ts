@@ -1,0 +1,77 @@
+import type { AccountProvider, AccountStatus, ExtractedEmailData } from "@/db/schema";
+
+export interface Mailbox {
+  id: string;
+  email: string;
+  displayName: string;
+  notes: string;
+  groupName: string;
+  provider: AccountProvider;
+  status: AccountStatus;
+  unreadCount: number;
+  totalCount: number;
+  pendingChanges: number;
+  failedChanges: number;
+  isCatchAll: boolean;
+  parentCatchAllId: string | null;
+  syncIntervalSec: number;
+  lastSyncAt: string | null;
+  lastError: string | null;
+}
+export interface Mailboxes {
+  accounts: Mailbox[];
+  oauthConfigured: { gmail: boolean; outlook: boolean };
+  webhookConfigured: boolean;
+  appBaseUrl: string;
+  cloudflareWebhookUrl: string;
+}
+
+export interface Message {
+  id: string;
+  accountId: string;
+  accountEmail: string;
+  accountDisplayName: string;
+  accountProvider: string;
+  fromAddress: string;
+  fromName: string;
+  subject: string;
+  snippet: string;
+  extractedData: ExtractedEmailData;
+  receivedAt: string;
+  isRead: boolean;
+  isStarred: boolean;
+  hasAttachments: boolean;
+}
+
+export interface FullMessage extends Message {
+  toAddresses: string[];
+  textBody: string;
+  htmlBodySanitized: string;
+  hasRawEml: boolean;
+  attachments: Array<{ id: string; filename: string; contentType: string; sizeBytes: number }>;
+}
+
+export type FilterMode = "all" | "unreadOnly" | "starredOnly" | "hasOtp" | "hasAttachments";
+export type BulkAction = "markRead" | "markUnread" | "star" | "unstar" | "delete" | "markAllRead";
+export type FlagPatch = { isRead?: boolean; isStarred?: boolean; isDeleted?: boolean };
+export type MessagePage = {
+  emails: Message[];
+  total: number;
+  unread: number;
+  page: number;
+  pageSize: number;
+};
+
+export function shortTime(date: string) {
+  const now = new Date();
+  const d = new Date(date);
+  if (now.toDateString() === d.toDateString())
+    return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  now.setDate(now.getDate() - 1);
+  if (now.toDateString() === d.toDateString()) return "昨天";
+  return d.toLocaleDateString("zh-CN", {
+    month: "short",
+    day: "numeric",
+    ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }),
+  });
+}

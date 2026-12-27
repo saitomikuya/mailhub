@@ -1,0 +1,32 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "rootDir": "src",
+    "outDir": "dist-worker",
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "sourceMap": false,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"]
+    }
+  },
+  "include": [
+    "src/worker/**/*.ts",
+    "src/db/**/*.ts",
+    "src/lib/crypto.ts",
+    "src/lib/storage.ts",
+    "src/lib/sanitizer.ts",
+    "src/lib/extractor.ts",
+    "src/lib/rules.ts",
+    "src/lib/rate-limit.ts",
+    "src/lib/settings.ts",
+    "src/lib/mail/**/*.ts"
+  ],
+  "exclude": ["node_modules", "src/app", "tests"]
+}
