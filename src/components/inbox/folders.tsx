@@ -145,10 +145,10 @@ export function MailFolders({
                 {open &&
                   rows.map((a) => {
                     const active = a.id === accountId;
-                    const shorthand =
-                      !a.displayName ||
-                      a.displayName === a.email.split("@")[0] ||
-                      a.displayName === a.email;
+                    const prefix = a.email.split("@")[0];
+                    const name = a.displayName?.trim() || "";
+                    const singleLine = !name || name === prefix || name === a.email;
+                    const label = name || prefix;
                     return (
                       <button
                         type="button"
@@ -160,10 +160,8 @@ export function MailFolders({
                       >
                         <ProviderIcon provider={a.provider} email={a.email} className="size-[27px]" />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate">
-                            {shorthand ? a.email.split("@")[0] : a.displayName}
-                          </span>
-                          {!shorthand && (
+                          <span className="block truncate">{label}</span>
+                          {!singleLine && (
                             <span className="mt-0.5 block truncate text-[11px] font-normal text-quiet">
                               {a.email}
                             </span>
