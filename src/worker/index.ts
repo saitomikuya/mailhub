@@ -1,4 +1,4 @@
-import { and, eq, lt, ne } from "drizzle-orm";
+import { and, eq, lt, ne, notInArray } from "drizzle-orm";
 import { closeDb, getDb } from "@/db";
 import { runMigrations } from "@/db/migrate";
 import { closePubSub, subscribeEvents, type SyncRequestEvent } from "@/db/pubsub";
@@ -8,6 +8,7 @@ import { processFlagJobs } from "@/lib/mail/flags";
 import { isAccountDueForSync } from "@/lib/mail/backoff";
 import { ImapIdleManager } from "@/lib/mail/imap";
 import { decodeCredentials, syncAccount } from "@/lib/mail/sync";
+import { PASSIVE_PROVIDERS } from "@/lib/mail/providers";
 import type { ImapCredentials } from "@/lib/mail/types";
 
 const TICK_MS = Math.max(1_000, Number(process.env.WORKER_TICK_MS) || 10_000);
@@ -84,7 +85,7 @@ async function pollDueAccounts(): Promise<void> {
         lastError: accounts.lastError,
       })
       .from(accounts)
-      .where(ne(accounts.provider, "forward_virtual"));
+      .where(notInArray(accounts.provider, [...PASSIVE_PROVIDERS]));
 
     const now = Date.now();
     const due = rows.filter((acc) => isAccountDueForSync(acc, now));

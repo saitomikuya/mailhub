@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { AlertTriangle, Eye, LockKeyhole, Plus, ShieldCheck, X } from "lucide-react";
 import { DEFAULT_SENSITIVE_BLACKLIST } from "@/lib/rules";
+import { extractDomainFromWildcard, isCloudflareDomainProvider } from "@/lib/mail/providers";
 import { cn } from "@/lib/utils";
 import { messageOf, sendJson } from "@/lib/client";
 import { ConfirmDialog } from "../confirm-dialog";
@@ -63,6 +64,10 @@ function AccountPicker({
       >
         {list.map((a) => {
           const on = ids.includes(a.id);
+          const isCf = !!a.provider && isCloudflareDomainProvider(a.provider);
+          const primaryLabel = isCf
+            ? `${a.displayName || extractDomainFromWildcard(a.email)} (${a.email})`
+            : a.email;
           return (
             <label
               key={a.id}
@@ -76,10 +81,10 @@ function AccountPicker({
                 checked={on}
                 onChange={() => change(on ? ids.filter((id) => id !== a.id) : [...ids, a.id])}
               />
-              <span className="truncate" title={a.email}>
-                {a.email}
+              <span className="truncate" title={primaryLabel}>
+                {primaryLabel}
               </span>
-              {a.displayName !== a.email.split("@")[0] && a.displayName !== a.email && (
+              {!isCf && a.displayName !== a.email.split("@")[0] && a.displayName !== a.email && (
                 <span className="ml-auto max-w-[36%] shrink-0 truncate text-xs text-quiet">
                   {a.displayName}
                 </span>
@@ -376,6 +381,18 @@ export function ShareEditor({
                           placeholder="例如 example.com，多个用逗号分隔"
                           value={draft.senders}
                           onChange={(e) => set("senders", e.target.value)}
+                        />
+                      </Field>
+                      <Field
+                        label="限定收件地址"
+                        hint="留空表示整个邮箱/域名；填写如 netflix@moestar.org（逗号或换行分隔）则仅分享发给这些地址的邮件。"
+                      >
+                        <textarea
+                          rows={2}
+                          className="control resize-y"
+                          placeholder="例如 netflix@moestar.org，多个用逗号或换行分隔"
+                          value={draft.recipientEmails}
+                          onChange={(e) => set("recipientEmails", e.target.value)}
                         />
                       </Field>
                       <Field label="主题包含" hint="同一栏匹配任一项即可，不同栏需同时满足。">

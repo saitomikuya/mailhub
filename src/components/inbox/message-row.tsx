@@ -2,6 +2,7 @@
 
 import { Star, Paperclip } from "lucide-react";
 import { cn, formatDateTime } from "@/lib/utils";
+import { isCloudflareDomainProvider, resolveRecipientAddress } from "@/lib/mail/providers";
 import { CopyButton } from "../copy-button";
 import { IconButton } from "../ui";
 import { type Message, shortTime } from "./model";
@@ -60,7 +61,12 @@ export function MessageRow({
   const sender = item.fromName || item.fromAddress || "未知发件人";
   const subject = item.subject || "（无主题）";
   const code = item.extractedData?.codes?.[0]?.code;
-  const account = item.accountDisplayName || item.accountEmail;
+  const isCf = isCloudflareDomainProvider(item.accountProvider);
+  const actualRecipient = isCf ? resolveRecipientAddress(item.envelopeTo, item.toAddresses) : "";
+  const account = isCf
+    ? actualRecipient || item.accountDisplayName || item.accountEmail
+    : item.accountDisplayName || item.accountEmail;
+  const accountTitle = isCf && actualRecipient ? `${actualRecipient} (${item.accountEmail})` : item.accountEmail;
   return (
     <div
       className={cn("mail-row", active && "reading", !item.isRead && "unread", checked && "selected")}
@@ -94,7 +100,7 @@ export function MessageRow({
           <span className="mail-subject">{subject}</span>
           <span className="mail-snippet">{item.snippet}</span>
         </span>
-        <span className="mail-account" title={item.accountEmail}>
+        <span className="mail-account" title={accountTitle}>
           {account}
         </span>
         <time dateTime={item.receivedAt} title={formatDateTime(item.receivedAt)} suppressHydrationWarning>

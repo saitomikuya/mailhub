@@ -36,4 +36,5 @@ export const PROVIDER_LABELS: Record<string, string> = {
   outlook_oauth: "Outlook OAuth",
   imap: "IMAP",
   forward_virtual: "自动转发",
+  cloudflare_domain: "Cloudflare 域名",
 };

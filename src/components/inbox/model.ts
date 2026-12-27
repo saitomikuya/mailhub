@@ -34,6 +34,8 @@ export interface Message {
   accountProvider: string;
   fromAddress: string;
   fromName: string;
+  toAddresses: string[];
+  envelopeTo: string | null;
   subject: string;
   snippet: string;
   extractedData: ExtractedEmailData;
@@ -44,7 +46,6 @@ export interface Message {
 }
 
 export interface FullMessage extends Message {
-  toAddresses: string[];
   textBody: string;
   htmlBodySanitized: string;
   hasRawEml: boolean;

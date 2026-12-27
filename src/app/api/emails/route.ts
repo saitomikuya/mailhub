@@ -19,6 +19,7 @@ export async function GET(request: Request) {
       accountId: params.get("accountId") || undefined,
       group: params.get("group") || undefined,
       q: params.get("q") || undefined,
+      recipient: params.get("recipient") || undefined,
       unreadOnly: params.get("unreadOnly") === "true",
       starredOnly: params.get("starredOnly") === "true",
       hasOtp: params.get("hasOtp") === "true",

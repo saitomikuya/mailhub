@@ -201,6 +201,8 @@ export interface EvaluatableEmail {
   id: string;
   accountId: string;
   fromAddress: string;
+  envelopeTo?: string | null;
+  toAddresses?: string[] | null;
   subject: string;
   textBody: string;
   receivedAt: Date | string;
@@ -319,9 +321,31 @@ export function evaluateEmailAgainstRule(
   const wl = rule.whitelistConfig ?? {};
   const domains = normalizeList(wl.senderDomains).map((d) => d.replace(/^@/, ""));
   const emails = normalizeList(wl.senderEmails);
+  const recipientEmails = normalizeList(wl.recipientEmails);
   const subjectKeywords = normalizeList(wl.subjectKeywords);
   const bodyKeywords = normalizeList(wl.bodyKeywords);
   const subjectRegexStr = wl.subjectRegex?.trim() ?? "";
+
+  if (recipientEmails.length > 0) {
+    const actualRecipients = new Set<string>();
+    const env = (email.envelopeTo ?? "").trim().toLowerCase();
+    if (env) actualRecipients.add(env);
+    for (const addr of email.toAddresses ?? []) {
+      const clean = addr.trim().toLowerCase();
+      if (clean) actualRecipients.add(clean);
+    }
+    const recipientHit = recipientEmails.some((r) => actualRecipients.has(r));
+    if (!recipientHit) {
+      return {
+        allowed: false,
+        expired: false,
+        accountMatched: true,
+        whitelistMatched: false,
+        blockedByBlacklist: false,
+        reason: "收件地址未命中白名单",
+      };
+    }
+  }
 
   if (domains.length > 0 || emails.length > 0) {
     const domainHit = domains.some((d) => fromDomain === d || fromDomain.endsWith(`.${d}`));
@@ -449,3 +473,5 @@ export function evaluateEmailAgainstRule(
     reason: "通过规则放行",
   };
 }
+
+export const matchesShareRule = evaluateEmailAgainstRule;

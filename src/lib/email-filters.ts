@@ -8,6 +8,7 @@ export const emailFilters = z.object({
   accountId: z.string().uuid("无效的邮箱").optional(),
   group: z.string().trim().max(60).optional(),
   q: z.string().trim().max(300, "搜索内容不能超过 300 字").optional(),
+  recipient: z.string().trim().max(254, "收件地址不能超过 254 字").optional(),
   unreadOnly: z.boolean().optional(),
   starredOnly: z.boolean().optional(),
   hasOtp: z.boolean().optional(),
@@ -16,8 +17,13 @@ export const emailFilters = z.object({
 
 export type EmailFilters = z.infer<typeof emailFilters>;
 
+function escapeLike(input: string): string {
+  // PostgreSQL's default LIKE escape character is backslash.
+  return "%" + input.replace(/[\\%_]/g, "\\$&") + "%";
+}
+
 export function emailWhere(filters: EmailFilters) {
-  const { accountId, group, unreadOnly, starredOnly, hasOtp, hasAttachments, q } = filters;
+  const { accountId, group, unreadOnly, starredOnly, hasOtp, hasAttachments, q, recipient } = filters;
   const conditions: SQL[] = [eq(emails.isDeleted, false)];
   if (accountId) conditions.push(eq(emails.accountId, accountId));
   if (group) {
@@ -31,14 +37,21 @@ export function emailWhere(filters: EmailFilters) {
     conditions.push(sql`(jsonb_array_length(coalesce(${emails.extractedData}->'codes', '[]'::jsonb)) > 0
       OR jsonb_array_length(coalesce(${emails.extractedData}->'actionLinks', '[]'::jsonb)) > 0)`);
   }
+  if (recipient) {
+    const rPattern = escapeLike(recipient);
+    conditions.push(
+      or(ilike(emails.envelopeTo, rPattern), sql`${emails.toAddresses}::text ILIKE ${rPattern}`)!,
+    );
+  }
   if (q) {
-    // PostgreSQL's default LIKE escape character is backslash.
-    const pattern = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
+    const pattern = escapeLike(q);
     conditions.push(
       or(
         ilike(emails.subject, pattern),
         ilike(emails.fromAddress, pattern),
         ilike(emails.fromName, pattern),
+        ilike(emails.envelopeTo, pattern),
+        sql`${emails.toAddresses}::text ILIKE ${pattern}`,
         ilike(emails.textBody, pattern),
       )!,
     );

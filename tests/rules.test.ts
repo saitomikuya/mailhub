@@ -203,6 +203,41 @@ describe("share rule evaluation", () => {
     expect(res.allowed).toBe(false);
     expect(res.accountMatched).toBe(false);
   });
+
+  it("filters by whitelist recipientEmails using envelopeTo or toAddresses fallback", () => {
+    const cfRule = {
+      accountIds: [ACCOUNT_ID],
+      whitelistConfig: { recipientEmails: ["Netflix@Moestar.org"] },
+      blacklistConfig: { useDefaultSensitivePreset: true },
+      timeWindowMinutes: null,
+    };
+    const baseEmail = {
+      id: "e-cf-1",
+      accountId: ACCOUNT_ID,
+      fromAddress: "info@account.netflix.com",
+      subject: "Your code",
+      textBody: "1234",
+      receivedAt: new Date("2026-12-27T09:55:00Z"),
+    };
+    expect(
+      evaluateEmailAgainstRule({ ...baseEmail, envelopeTo: "netflix@moestar.org", toAddresses: ["list@other.com"] }, cfRule)
+        .allowed,
+    ).toBe(true);
+    expect(
+      evaluateEmailAgainstRule({ ...baseEmail, envelopeTo: null, toAddresses: ["netflix@moestar.org"] }, cfRule)
+        .allowed,
+    ).toBe(true);
+    expect(
+      evaluateEmailAgainstRule({ ...baseEmail, envelopeTo: "apple@moestar.org", toAddresses: ["apple@moestar.org"] }, cfRule)
+        .allowed,
+    ).toBe(false);
+    expect(
+      evaluateEmailAgainstRule(
+        { ...baseEmail, envelopeTo: "anything@moestar.org" },
+        { ...cfRule, whitelistConfig: {} },
+      ).allowed,
+    ).toBe(true);
+  });
 });
 
 describe("validateRegexPattern", () => {

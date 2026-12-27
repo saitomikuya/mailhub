@@ -122,6 +122,18 @@ export async function getRuleCandidates(
       if (senderOr) conditions.push(senderOr);
     }
 
+    const recipientEmails = normalizeWhitelistValues(wl.recipientEmails);
+    if (recipientEmails.length > 0) {
+      const recipientPreds: SQL[] = [];
+      for (const r of recipientEmails) {
+        recipientPreds.push(
+          sql`(lower(trim(coalesce(${emails.envelopeTo}, ''))) = ${r} OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${emails.toAddresses}) AS addr WHERE lower(trim(addr)) = ${r}))`,
+        );
+      }
+      const recipientOr = or(...recipientPreds);
+      if (recipientOr) conditions.push(recipientOr);
+    }
+
     const subjectKeywords = normalizeWhitelistValues(wl.subjectKeywords);
     if (subjectKeywords.length > 0) {
       const kwPreds = subjectKeywords.map((kw) => ilike(emails.subject, `%${escapeLike(kw)}%`));
@@ -135,6 +147,8 @@ export async function getRuleCandidates(
       accountId: emails.accountId,
       fromAddress: emails.fromAddress,
       fromName: emails.fromName,
+      envelopeTo: emails.envelopeTo,
+      toAddresses: emails.toAddresses,
       subject: emails.subject,
       snippet: emails.snippet,
       textBody: emails.textBody,

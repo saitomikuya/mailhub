@@ -1,9 +1,10 @@
-import { and, asc, eq, inArray, lt, lte, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, lte, ne, notInArray, sql } from "drizzle-orm";
 import { getDb, withAccountLock } from "@/db";
 import { accounts, emailFlagJobs as jobs, emails } from "@/db/schema";
 import { publishEvent } from "@/db/pubsub";
 import { decryptJson, encryptJson } from "@/lib/crypto";
 import type { AccountCredentials, EmailFlagPatch } from "./types";
+import { PASSIVE_PROVIDERS } from "./providers";
 
 /** Commit the visible change and the provider work together. No old value is
  * written back to the inbox if a slower provider operation finishes later. */
@@ -24,7 +25,7 @@ export async function saveEmailFlags(ids: string[], patch: EmailFlagPatch, view?
         and(
           inArray(accounts.id, [...new Set(rows.map((r) => r.accountId))]),
           ne(accounts.status, "paused"),
-          ne(accounts.provider, "forward_virtual"),
+          notInArray(accounts.provider, [...PASSIVE_PROVIDERS]),
         ),
       );
     const remoteIds = new Set(linked.map((a) => a.id));

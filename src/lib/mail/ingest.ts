@@ -162,6 +162,7 @@ export async function ingestRawEmail(input: IngestRawEmailInput): Promise<Ingest
           fromAddress: parsed.fromAddress,
           fromName: parsed.fromName,
           toAddresses: parsed.toAddresses,
+          envelopeTo: input.envelopeTo?.trim().toLowerCase() || null,
           subject: parsed.subject,
           snippet,
           textBody,

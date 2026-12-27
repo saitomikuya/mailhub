@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
-import { and, ne } from "drizzle-orm";
+import { and, ne, notInArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { accounts } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth";
 import { handleApiError } from "@/lib/http";
 import { syncAccount } from "@/lib/mail/sync";
+import { PASSIVE_PROVIDERS } from "@/lib/mail/providers";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +20,7 @@ export async function POST() {
         email: accounts.email,
       })
       .from(accounts)
-      .where(and(ne(accounts.status, "paused"), ne(accounts.provider, "forward_virtual")));
+      .where(and(ne(accounts.status, "paused"), notInArray(accounts.provider, [...PASSIVE_PROVIDERS])));
 
     if (rows.length === 0) {
       return NextResponse.json({

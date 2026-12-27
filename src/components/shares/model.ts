@@ -1,8 +1,14 @@
-import type { ActionLinkConfig, ShareRule, ShareMode, WhitelistConfig } from "@/db/schema";
+import type { AccountProvider, ActionLinkConfig, ShareRule, ShareMode, WhitelistConfig } from "@/db/schema";
 import type { ShareRulePreset } from "@/lib/rules";
 import type { Message } from "../inbox/model";
 
-export type Box = { id: string; email: string; displayName: string; groupName: string };
+export type Box = {
+  id: string;
+  email: string;
+  displayName: string;
+  groupName: string;
+  provider?: AccountProvider;
+};
 export type Rule = Omit<ShareRule, "createdAt" | "updatedAt" | "expiresAt" | "passcodeHash"> & {
   expiresAt: string | null;
   hasPasscode: boolean;
@@ -97,6 +103,7 @@ export function initialDraft({ rule, preset, source }: EditorSource, boxes: Box[
       rule?.accountIds ?? (source ? [source.accountId] : boxes.length === 1 ? [boxes[0].id] : []),
     single: !!singleId,
     senders: list([...(wl?.senderDomains || []), ...(wl?.senderEmails || [])]),
+    recipientEmails: list(wl?.recipientEmails),
     subjectKeywords: list(wl?.subjectKeywords),
     subjectRegex: wl?.subjectRegex || "",
     bodyKeywords: list(wl?.bodyKeywords),
@@ -138,6 +145,7 @@ export function scopeFor(d: Draft, sourceId?: string) {
     senderDomains: senders
       .filter((x) => !x.includes("@") || x.startsWith("@"))
       .map((x) => x.replace(/^@/, "")),
+    recipientEmails: values(d.recipientEmails).map((x) => x.toLowerCase()),
     subjectKeywords: values(d.subjectKeywords),
     bodyKeywords: values(d.bodyKeywords),
     subjectRegex: d.subjectRegex.trim() || undefined,
@@ -195,6 +203,7 @@ export function hasFilter(wl: WhitelistConfig) {
   return !!(
     wl.senderEmails?.length ||
     wl.senderDomains?.length ||
+    wl.recipientEmails?.length ||
     wl.bodyKeywords?.length ||
     wl.subjectKeywords?.length ||
     wl.subjectRegex

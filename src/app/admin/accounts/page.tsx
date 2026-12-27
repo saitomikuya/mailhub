@@ -18,6 +18,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn, formatDateTime, formatRelativeTime, PROVIDER_LABELS } from "@/lib/utils";
+import {
+  extractDomainFromWildcard,
+  isCloudflareDomainProvider,
+  isPassiveProvider,
+  isSyncableProvider,
+} from "@/lib/mail/providers";
 import { messageOf, sendJson, useResource } from "@/lib/client";
 import dynamic from "next/dynamic";
 import type { ConnectKind } from "@/components/accounts/connect";
@@ -78,7 +84,7 @@ export default function AccountsPage() {
       )
     );
   });
-  const linked = list.filter((a) => a.provider !== "forward_virtual" && a.status !== "paused");
+  const linked = list.filter((a) => isSyncableProvider(a.provider) && a.status !== "paused");
   const reset = () => {
     setQuery("");
     setGroup("");
@@ -137,14 +143,23 @@ export default function AccountsPage() {
     try {
       if (kind === "delete") {
         await sendJson(path, undefined, "DELETE");
-        toast.success("已移除邮箱");
+        toast.success(isCloudflareDomainProvider(box.provider) ? "已移除域名" : "已移除邮箱");
       } else if (kind === "retry") {
         await sendJson(path + "/retry", { expected: box.failedChanges });
         toast.success("已安排重试");
       } else if (kind === "pause") {
         const resume = box.status === "paused";
+        const isCf = isCloudflareDomainProvider(box.provider);
         await sendJson(path, { status: resume ? "active" : "paused" }, "PATCH");
-        toast.success(resume ? "已恢复自动同步" : "已暂停自动同步");
+        toast.success(
+          isCf
+            ? resume
+              ? "已恢复域名收信"
+              : "已暂停域名收信"
+            : resume
+              ? "已恢复自动同步"
+              : "已暂停自动同步",
+        );
       }
       done();
     } catch (e) {
@@ -155,21 +170,34 @@ export default function AccountsPage() {
     }
   }
   const current = task?.box;
+  const currentIsCf = !!current && isCloudflareDomainProvider(current.provider);
   const dialog =
     task &&
     current &&
     (task.kind === "delete"
-      ? {
-          title: "移除邮箱？",
-          label: "确认移除",
-          text: "将永久删除 MailHub 中该邮箱的邮件、附件与配置，关联分享将不再显示这些邮件。原邮箱中的邮件会保留。",
-        }
-      : task.kind === "pause"
+      ? currentIsCf
         ? {
-            title: "暂停同步？",
-            label: "暂停同步",
-            text: "暂停后不再主动拉取新邮件或向原邮箱写入标记，已存邮件仍可查看。",
+            title: "移除 Cloudflare 域名？",
+            label: "确认移除",
+            text: "将永久删除 MailHub 中该域名下的所有邮件、附件与配置，关联分享将不再显示这些邮件。不影响 Cloudflare 侧配置。",
           }
+        : {
+            title: "移除邮箱？",
+            label: "确认移除",
+            text: "将永久删除 MailHub 中该邮箱的邮件、附件与配置，关联分享将不再显示这些邮件。原邮箱中的邮件会保留。",
+          }
+      : task.kind === "pause"
+        ? currentIsCf
+          ? {
+              title: "暂停域名收信？",
+              label: "暂停收信",
+              text: "暂停后，新推送到此域名的邮件将直接忽略（不入库），已存邮件仍可查看。",
+            }
+          : {
+              title: "暂停同步？",
+              label: "暂停同步",
+              text: "暂停后不再主动拉取新邮件或向原邮箱写入标记，已存邮件仍可查看。",
+            }
         : task.kind === "retry"
           ? {
               title: "重试 " + current.failedChanges + " 项远端操作？",
@@ -292,14 +320,19 @@ export default function AccountsPage() {
                   </div>
                   {visible.map((box) => {
                     const virtual = box.provider === "forward_virtual";
+                    const cfDomain = isCloudflareDomainProvider(box.provider);
+                    const passive = isPassiveProvider(box.provider);
                     const name = box.displayName.trim();
-                    const hasLabel =
-                      name &&
-                      name.toLowerCase() !== box.email.toLowerCase() &&
-                      name !== box.email.split("@")[0];
+                    const domain = cfDomain ? extractDomainFromWildcard(box.email) : "";
+                    const hasLabel = cfDomain
+                      ? true
+                      : name &&
+                        name.toLowerCase() !== box.email.toLowerCase() &&
+                        name !== box.email.split("@")[0];
+                    const titleText = cfDomain ? name || domain : name;
                     const paused = box.status === "paused";
                     const problem = hasProblem(box);
-                    const canSync = !paused && (!virtual || box.parentCatchAllId);
+                    const canSync = !paused && (!passive || (virtual && box.parentCatchAllId));
                     const tag = problem ? (
                       <button
                         className="tag tag-error hover:underline"
@@ -312,14 +345,20 @@ export default function AccountsPage() {
                       <span className="tag tag-warn">已暂停</span>
                     ) : box.pendingChanges ? (
                       <span className="tag tag-accent">{box.pendingChanges} 项待写入</span>
-                    ) : virtual && !box.parentCatchAllId && !data?.webhookConfigured ? (
+                    ) : (cfDomain || (virtual && !box.parentCatchAllId)) && !data?.webhookConfigured ? (
                       <Link href="/admin/settings#webhook" className="tag tag-warn">
                         待配置
                       </Link>
                     ) : (
                       <span className="tag tag-ok">
                         <span className="size-1.5 rounded-full bg-emerald-600" />
-                        {virtual && !box.parentCatchAllId ? "直收" : box.lastSyncAt ? "正常" : "待同步"}
+                        {cfDomain
+                          ? "接收中"
+                          : virtual && !box.parentCatchAllId
+                            ? "直收"
+                            : box.lastSyncAt
+                              ? "正常"
+                              : "待同步"}
                       </span>
                     );
                     return (
@@ -339,7 +378,7 @@ export default function AccountsPage() {
                             <span className="flex items-center gap-1.5">
                               <strong className="min-w-0 truncate text-[15px] font-semibold group-hover:text-accent">
                                 {hasLabel ? (
-                                  name
+                                  titleText
                                 ) : (
                                   <>
                                     <span className="hidden sm:inline">{box.email}</span>
@@ -347,6 +386,11 @@ export default function AccountsPage() {
                                   </>
                                 )}
                               </strong>
+                              {cfDomain && (
+                                <span className="tag shrink-0 bg-orange-50 px-1.5 py-0.5 text-orange-700 max-sm:!hidden">
+                                  Cloudflare 域名
+                                </span>
+                              )}
                               {box.isCatchAll && (
                                 <span className="tag tag-accent shrink-0 px-1.5 py-0.5 max-sm:!hidden">
                                   总收集
@@ -394,7 +438,7 @@ export default function AccountsPage() {
                           >
                             {box.lastSyncAt
                               ? formatRelativeTime(box.lastSyncAt)
-                              : virtual
+                              : passive
                                 ? "等待收信"
                                 : "暂未同步"}
                           </span>
@@ -428,9 +472,9 @@ export default function AccountsPage() {
                               onClick={() => setTask({ kind: "edit", box })}
                             >
                               <Pencil />
-                              编辑邮箱
+                              {cfDomain ? "编辑域名" : "编辑邮箱"}
                             </button>
-                            {!virtual && (
+                            {!passive && (
                               <button onClick={() => authorize(box)}>
                                 <KeyRound />
                                 {box.provider === "imap" ? "更新 IMAP 授权" : "重新授权"}
@@ -446,7 +490,13 @@ export default function AccountsPage() {
                                 }
                               >
                                 {paused ? <Play /> : <Pause />}
-                                {paused ? "恢复同步" : "暂停同步"}
+                                {cfDomain
+                                  ? paused
+                                    ? "恢复收信"
+                                    : "暂停收信"
+                                  : paused
+                                    ? "恢复同步"
+                                    : "暂停同步"}
                               </button>
                             )}
                             {box.failedChanges > 0 && !paused && (
@@ -461,7 +511,7 @@ export default function AccountsPage() {
                               onClick={() => setTask({ kind: "delete", box })}
                             >
                               <Trash2 />
-                              移除邮箱
+                              {cfDomain ? "移除域名" : "移除邮箱"}
                             </button>
                           </Menu>
                         </div>

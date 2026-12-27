@@ -37,7 +37,8 @@ export type MailBrand =
   | "aol"
   | "mailru"
   | "imap"
-  | "forward";
+  | "forward"
+  | "cloudflare";
 
 const DOMAIN_BRANDS: ReadonlyArray<readonly [MailBrand, readonly string[]]> = [
   ["gmail", ["gmail.com", "googlemail.com"]],
@@ -69,6 +70,7 @@ const DOMAIN_BRANDS: ReadonlyArray<readonly [MailBrand, readonly string[]]> = [
 export function detectMailBrand(provider: string, email?: string): MailBrand {
   if (provider === "gmail" || provider === "gmail_oauth") return "gmail";
   if (provider === "outlook" || provider === "outlook_oauth") return "outlook";
+  if (provider === "cloudflare_domain" || provider === "cf") return "cloudflare";
   if (provider === "forward_virtual" || provider === "forward") return "forward";
   const domain = email?.trim().toLowerCase().split("@")[1];
   if (domain) {
@@ -391,6 +393,19 @@ function renderBrandSvg(brand: MailBrand) {
         <g stroke="#6254c5" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
           <rect x="2" y="5" width="20" height="14" rx="3" />
           <path d="m3 7 9 6 9-6" />
+        </g>
+      );
+    case "cloudflare":
+      return (
+        <g>
+          <path
+            d="M17.2 17.5H6.8a3.2 3.2 0 0 1-.4-6.4 4.7 4.7 0 0 1 8.8-1.6 3.5 3.5 0 0 1 2 8Z"
+            fill="#f38020"
+          />
+          <path
+            d="M16.9 12.1a2.6 2.6 0 0 1 2.5 2.7 2.5 2.5 0 0 1-2.5 2.7h-2.1"
+            fill="#faad3f"
+          />
         </g>
       );
     case "forward":

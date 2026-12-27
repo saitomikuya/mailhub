@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn, formatBytes, formatDateTime, PROVIDER_LABELS } from "@/lib/utils";
+import { isCloudflareDomainProvider, resolveRecipientAddress } from "@/lib/mail/providers";
 import { CopyButton } from "../copy-button";
 import { DownloadButton } from "../download-button";
 import { SandboxedHtmlFrame } from "../sandboxed-html-frame";
@@ -56,6 +57,13 @@ export function MessageReader({
   const view = email ?? preview;
   const data = view?.extractedData;
   const summary = data?.receiptSummary;
+  const isCf = view ? isCloudflareDomainProvider(view.accountProvider) : false;
+  const actualRecipient = view ? resolveRecipientAddress(view.envelopeTo, view.toAddresses) : "";
+  const headerRecipient = view
+    ? isCf
+      ? actualRecipient || view.accountEmail
+      : view.accountEmail
+    : "";
   return (
     <section className="reader" aria-label="阅读邮件" data-sensitive="">
       <div className="reader-tools">
@@ -168,25 +176,42 @@ export function MessageReader({
                     {formatDateTime(view.receivedAt)}
                   </time>
                 </div>
-                <button
-                  className="mt-1 flex max-w-full items-center gap-1.5 text-xs text-quiet hover:text-ink"
-                  type="button"
-                  onClick={() => email && setMeta(!meta)}
-                  aria-expanded={meta}
-                  disabled={!email}
-                >
-                  <span className="truncate">发至 {view.accountEmail}</span>
-                  {email && (meta ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />)}
-                </button>
+                <div className="mt-1 flex max-w-full flex-wrap items-center gap-1">
+                  <button
+                    className="flex min-w-0 max-w-full items-center gap-1.5 text-xs text-quiet hover:text-ink"
+                    type="button"
+                    onClick={() => email && setMeta(!meta)}
+                    aria-expanded={meta}
+                    disabled={!email}
+                  >
+                    <span className="truncate">发至 {headerRecipient}</span>
+                    {email && (meta ? <ChevronUp className="size-3.5 shrink-0" /> : <ChevronDown className="size-3.5 shrink-0" />)}
+                  </button>
+                  {isCf && headerRecipient && (
+                    <CopyButton
+                      value={headerRecipient}
+                      label="复制收件地址"
+                      variant="ghost"
+                      size="xs"
+                      className="h-5 px-1.5 text-[11px]"
+                    />
+                  )}
+                </div>
                 {meta && email && (
                   <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg bg-slate-50 p-3 text-xs leading-5 text-quiet">
                     <dt>发件人</dt>
                     <dd className="break-anywhere">{email.fromAddress || "—"}</dd>
+                    {email.envelopeTo && (
+                      <>
+                        <dt>信封收件人</dt>
+                        <dd className="break-anywhere">{email.envelopeTo}</dd>
+                      </>
+                    )}
                     <dt>收件人</dt>
                     <dd className="break-anywhere">
                       {email.toAddresses.join(", ") || email.accountEmail}
                     </dd>
-                    <dt>邮箱</dt>
+                    <dt>所属邮箱</dt>
                     <dd className="break-anywhere">
                       {email.accountEmail} · {PROVIDER_LABELS[email.accountProvider]}
                     </dd>

@@ -1,7 +1,8 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { accounts } from "@/db/schema";
 import { RequestError } from "@/lib/http";
+import { PASSIVE_PROVIDERS } from "./providers";
 
 type DbTx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 type Input = typeof accounts.$inferInsert;
@@ -13,7 +14,7 @@ export async function validateParent(tx: DbTx, parentId: string) {
     .where(
       and(
         eq(accounts.id, parentId),
-        ne(accounts.provider, "forward_virtual"),
+        notInArray(accounts.provider, [...PASSIVE_PROVIDERS]),
         eq(accounts.isCatchAll, true),
       ),
     )

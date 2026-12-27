@@ -11,7 +11,12 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
-export type AccountProvider = "gmail_oauth" | "outlook_oauth" | "imap" | "forward_virtual";
+export type AccountProvider =
+  | "gmail_oauth"
+  | "outlook_oauth"
+  | "imap"
+  | "forward_virtual"
+  | "cloudflare_domain";
 
 export type AccountStatus = "active" | "paused" | "error";
 
@@ -50,6 +55,7 @@ export interface ExtractedEmailData {
 export interface WhitelistConfig {
   senderDomains?: string[];
   senderEmails?: string[];
+  recipientEmails?: string[];
   subjectKeywords?: string[];
   subjectRegex?: string;
   bodyKeywords?: string[];
@@ -133,6 +139,7 @@ export const emails = pgTable(
     fromAddress: text("from_address").notNull().default(""),
     fromName: text("from_name").notNull().default(""),
     toAddresses: jsonb("to_addresses").$type<string[]>().notNull().default([]),
+    envelopeTo: text("envelope_to"),
     subject: text("subject").notNull().default(""),
     snippet: text("snippet").notNull().default(""),
     textBody: text("text_body").notNull().default(""),

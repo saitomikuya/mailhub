@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { insertMailbox } from "@/lib/mail/accounts";
 import { getDb } from "@/db";
@@ -8,6 +8,7 @@ import { accounts } from "@/db/schema";
 import { timingSafeEqualStr } from "@/lib/crypto";
 import { handleApiError, jsonError } from "@/lib/http";
 import { ingestRawEmail } from "@/lib/mail/ingest";
+import { cloudflareDomainEmail, normalizeCloudflareDomain } from "@/lib/mail/providers";
 import { getRuntimeSettings } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
@@ -55,44 +56,90 @@ export async function POST(request: Request) {
     const envelopeTo = (request.headers.get("x-envelope-to") ?? "").toLowerCase().trim();
     if (envelopeTo && !z.string().email().safeParse(envelopeTo).success)
       return jsonError("收件地址格式无效");
+
     const db = getDb();
 
-    // Locate target account by envelope recipient or fall back to catch-all account
-    let targetAccount = envelopeTo
-      ? (
-          await db
-            .select({ id: accounts.id, isCatchAll: accounts.isCatchAll })
+    let targetAccount:
+      | { id: string; provider: string; isCatchAll: boolean; status: string }
+      | undefined;
+
+    // 1. Exact match existing forward_virtual (or direct) account for backwards compatibility.
+    if (envelopeTo) {
+      targetAccount = (
+        await db
+          .select({
+            id: accounts.id,
+            provider: accounts.provider,
+            isCatchAll: accounts.isCatchAll,
+            status: accounts.status,
+          })
+          .from(accounts)
+          .where(sql`lower(${accounts.email}) = ${envelopeTo}`)
+          .orderBy(desc(sql`${accounts.provider} = 'forward_virtual'`), asc(accounts.createdAt))
+          .limit(1)
+      )[0];
+
+      if (targetAccount?.provider === "forward_virtual" && targetAccount.status === "paused") {
+        return NextResponse.json({ ok: true, ignored: true, reason: "account_paused" });
+      }
+    }
+
+    // 2. Match unified Cloudflare domain inbox (*@domain).
+    if (!targetAccount) {
+      const rawDomain = envelopeTo.includes("@") ? envelopeTo.split("@")[1] : "cloudflare.local";
+      const domain = normalizeCloudflareDomain(rawDomain) || "cloudflare.local";
+      const wildcard = cloudflareDomainEmail(domain);
+
+      const existingDomain = (
+        await db
+          .select({
+            id: accounts.id,
+            provider: accounts.provider,
+            isCatchAll: accounts.isCatchAll,
+            status: accounts.status,
+          })
+          .from(accounts)
+          .where(and(eq(accounts.provider, "cloudflare_domain"), sql`lower(${accounts.email}) = ${wildcard}`))
+          .limit(1)
+      )[0];
+
+      if (existingDomain) {
+        if (existingDomain.status === "paused") {
+          return NextResponse.json({ ok: true, ignored: true, reason: "domain_paused" });
+        }
+        targetAccount = existingDomain;
+      } else {
+        // 3. Auto-register the Cloudflare domain inbox (never let unrelated Gmail/Outlook catch-all steal CF mail).
+        const { id, created } = await insertMailbox({
+          email: wildcard,
+          displayName: domain,
+          groupName: "Cloudflare 域名",
+          provider: "cloudflare_domain",
+          isCatchAll: false,
+          status: "active",
+        });
+        if (!created) {
+          const [concurrent] = await db
+            .select({ status: accounts.status })
             .from(accounts)
-            .where(eq(accounts.email, envelopeTo))
-            .orderBy(desc(sql`${accounts.provider} = 'forward_virtual'`), asc(accounts.createdAt))
-            .limit(1)
-        )[0]
-      : undefined;
-
-    if (!targetAccount) {
-      const [catchAll] = await db
-        .select({ id: accounts.id, isCatchAll: accounts.isCatchAll })
-        .from(accounts)
-        .where(eq(accounts.isCatchAll, true))
-        .orderBy(asc(accounts.createdAt))
-        .limit(1);
-      targetAccount = catchAll;
+            .where(eq(accounts.id, id))
+            .limit(1);
+          if (concurrent?.status === "paused") {
+            return NextResponse.json({ ok: true, ignored: true, reason: "domain_paused" });
+          }
+        }
+        targetAccount = { id, provider: "cloudflare_domain", isCatchAll: false, status: "active" };
+      }
     }
 
-    if (!targetAccount) {
-      // Auto-register virtual forwarding account for new Cloudflare routed address
-      const emailAddr = envelopeTo || "inbound@cloudflare.local";
-      const { id } = await insertMailbox({
-        email: emailAddr,
-        displayName: emailAddr.split("@")[0],
-        groupName: "Cloudflare 转发",
-        provider: "forward_virtual",
-        status: "active",
-      });
-      targetAccount = { id, isCatchAll: false };
-    }
+    const remoteId = `cf:${crypto
+      .createHash("sha256")
+      .update(envelopeTo)
+      .update("\0")
+      .update(rawBuffer)
+      .digest("hex")
+      .slice(0, 32)}`;
 
-    const remoteId = `cf:${crypto.createHash("sha256").update(rawBuffer).digest("hex").slice(0, 32)}`;
     const result = await ingestRawEmail({
       accountId: targetAccount.id,
       remoteId,
@@ -105,7 +152,10 @@ export async function POST(request: Request) {
       .update(accounts)
       .set({ lastSyncAt: new Date() })
       .where(
-        sql`${accounts.id} = ${result.assignedAccountId} and ${accounts.provider} = 'forward_virtual'`,
+        and(
+          eq(accounts.id, result.assignedAccountId),
+          inArray(accounts.provider, ["forward_virtual", "cloudflare_domain"]),
+        ),
       );
 
     return NextResponse.json({

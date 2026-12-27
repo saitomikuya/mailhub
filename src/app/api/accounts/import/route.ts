@@ -3,6 +3,7 @@ import { z } from "zod";
 import { inArray } from "drizzle-orm";
 import { inferProvider, IMAP_PRESETS } from "@/lib/import";
 import { insertMailbox } from "@/lib/mail/accounts";
+import { isPassiveProvider } from "@/lib/mail/providers";
 import { getDb } from "@/db";
 import { accounts } from "@/db/schema";
 import { publishEvent } from "@/db/pubsub";
@@ -97,7 +98,7 @@ export async function POST(request: Request) {
               .select({ isCatchAll: accounts.isCatchAll, provider: accounts.provider })
               .from(accounts)
               .where(inArray(accounts.id, [item.parentCatchAllId]));
-            if (!parent?.isCatchAll || parent.provider === "forward_virtual")
+            if (!parent?.isCatchAll || isPassiveProvider(parent.provider))
               return error("总收集邮箱无效");
           }
           if (dryRun) return { email, status: "ok", message: "格式正确" };

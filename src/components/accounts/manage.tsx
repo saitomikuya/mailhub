@@ -4,6 +4,11 @@ import { useState } from "react";
 import { AlertTriangle, KeyRound, Save } from "lucide-react";
 import { messageOf, sendJson, useResource } from "@/lib/client";
 import { PROVIDER_LABELS } from "@/lib/utils";
+import {
+  extractDomainFromWildcard,
+  isCloudflareDomainProvider,
+  isPassiveProvider,
+} from "@/lib/mail/providers";
 import { CopyButton } from "../copy-button";
 import { Feedback, Field, Modal, SecretField, Spinner } from "../ui";
 import { ProviderIcon } from "../brand";
@@ -28,6 +33,7 @@ export function AccountEdit({ box, accounts, close, done }: { accounts: Mailbox[
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const forward = box.provider === "forward_virtual";
+  const cfDomain = isCloudflareDomainProvider(box.provider);
   const childCount = accounts.filter((a) => a.parentCatchAllId === box.id).length;
   async function submit() {
     if (busy) return;
@@ -37,16 +43,18 @@ export function AccountEdit({ box, accounts, close, done }: { accounts: Mailbox[
       await sendJson(
         "/api/accounts/" + box.id,
         {
-          displayName: name.trim() || box.email.split("@")[0],
-          groupName: group.trim(),
+          displayName: name.trim() || (cfDomain ? extractDomainFromWildcard(box.email) : box.email.split("@")[0]),
+          groupName: group.trim() || (cfDomain ? "Cloudflare 域名" : ""),
           notes: notes.trim(),
           ...(forward
             ? { parentCatchAllId: parent || null }
-            : { syncIntervalSec: Number(interval), isCatchAll: catchAll }),
+            : cfDomain
+              ? {}
+              : { syncIntervalSec: Number(interval), isCatchAll: catchAll }),
         },
         "PATCH",
       );
-      toast.success("已保存邮箱设置");
+      toast.success(cfDomain ? "已保存域名设置" : "已保存邮箱设置");
       done();
     } catch (e) {
       setError(messageOf(e));
@@ -96,7 +104,7 @@ export function AccountEdit({ box, accounts, close, done }: { accounts: Mailbox[
           />
           {forward ? (
             <ParentSelect accounts={accounts} value={parent} setValue={setParent} />
-          ) : (
+          ) : cfDomain ? null : (
             <>
               <Field label="自动同步间隔（秒）" hint="30 至 3600 秒">
                 <input
@@ -252,7 +260,7 @@ export function ProblemDetails({
               重试失败的标记
             </button>
           )}
-          {box.provider !== "forward_virtual" && (
+          {!isPassiveProvider(box.provider) && (
             <button className="btn btn-primary" onClick={authorize}>
               <KeyRound />
               {oauth ? "重新授权" : "更新授权"}

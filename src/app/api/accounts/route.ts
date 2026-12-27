@@ -10,6 +10,11 @@ import { getAppBaseUrl, handleApiError, jsonError } from "@/lib/http";
 import { getInboxAccounts } from "@/lib/inbox-data";
 import { insertMailbox } from "@/lib/mail/accounts";
 import { testImapConnection } from "@/lib/mail/imap";
+import {
+  cloudflareDomainEmail,
+  isValidDomainName,
+  normalizeCloudflareDomain,
+} from "@/lib/mail/providers";
 import { getRuntimeSettings } from "@/lib/settings";
 import type { ImapCredentials } from "@/lib/mail/types";
 
@@ -45,6 +50,13 @@ const createAccountSchema = z.discriminatedUnion("provider", [
     notes: z.string().max(300).optional(),
     parentCatchAllId: z.string().uuid().nullable().optional(),
   }),
+  z.object({
+    provider: z.literal("cloudflare_domain"),
+    domain: z.string().trim().min(1, "请填写域名").max(253),
+    displayName: z.string().max(80).optional(),
+    groupName: z.string().max(60).optional(),
+    notes: z.string().max(300).optional(),
+  }),
 ]);
 
 export async function GET(request: Request) {
@@ -62,6 +74,7 @@ export async function GET(request: Request) {
           email: accounts.email,
           displayName: accounts.displayName,
           groupName: accounts.groupName,
+          provider: accounts.provider,
         })
         .from(accounts)
         .orderBy(asc(accounts.groupName), asc(accounts.email));
@@ -145,6 +158,26 @@ export async function POST(request: Request) {
     }
 
     const data = parsed.data;
+
+    if (data.provider === "cloudflare_domain") {
+      const domain = normalizeCloudflareDomain(data.domain);
+      if (!isValidDomainName(domain)) {
+        return jsonError("域名格式不正确，例如 moestar.org", 400);
+      }
+      const input = {
+        email: cloudflareDomainEmail(domain),
+        displayName: data.displayName?.trim() || domain,
+        groupName: data.groupName?.trim() || "Cloudflare 域名",
+        notes: data.notes?.trim() ?? "",
+        provider: data.provider,
+        isCatchAll: false,
+        status: "active" as const,
+      };
+      const result = await insertMailbox(input);
+      if (!result.created) return jsonError("该 Cloudflare 域名已存在", 409);
+      return NextResponse.json({ account: { ...input, id: result.id } }, { status: 201 });
+    }
+
     const emailLower = data.email.toLowerCase().trim();
 
     if (data.provider === "forward_virtual") {

@@ -8,6 +8,12 @@ import { messageOf, sendJson } from "@/lib/client";
 import { SETUP_GUIDE_SECTIONS } from "@/lib/docs";
 import { analyzeBaseUrl } from "@/lib/settings-validation";
 import { IMAP_PRESETS, inferProvider, type PresetKey } from "@/lib/import";
+import {
+  cloudflareDomainEmail,
+  isSyncableProvider,
+  isValidDomainName,
+  normalizeCloudflareDomain,
+} from "@/lib/mail/providers";
 import { CopyButton } from "../copy-button";
 import { ProviderIcon } from "../brand";
 import type { Mailbox, Mailboxes } from "../inbox/model";
@@ -32,7 +38,7 @@ export function ConnectMailbox({
   reauth?: Mailbox;
 }) {
   const [busy, setBusy] = useState(false);
-  const adding = kind === "forward" || kind === "imap";
+  const adding = kind === "forward" || kind === "imap" || kind === "cf";
   const back = () => setKind("choose");
   const title = reauth
     ? "重新授权"
@@ -57,9 +63,19 @@ export function ConnectMailbox({
               {reauth ? "取消" : "更换方式"}
             </button>
             {adding ? (
-              <button form="new-mailbox" className="btn btn-primary" disabled={busy}>
+              <button
+                form={kind === "cf" ? "new-cf-domain" : "new-mailbox"}
+                className="btn btn-primary"
+                disabled={busy}
+              >
                 {busy && <Spinner />}
-                {busy ? "正在添加" : kind === "forward" ? "添加转发地址" : "添加邮箱"}
+                {busy
+                  ? "正在添加"
+                  : kind === "cf"
+                    ? "添加域名"
+                    : kind === "forward"
+                      ? "添加转发地址"
+                      : "添加邮箱"}
               </button>
             ) : kind === "gmail" || kind === "outlook" ? (
               <ConnectOAuth kind={kind} data={data} reauth={reauth} />
@@ -103,7 +119,7 @@ export function ConnectMailbox({
       {(kind === "gmail" || kind === "outlook") && (
         <ConnectOAuth kind={kind} data={data} reauth={reauth} body />
       )}
-      {kind === "cf" && <CloudflareGuide data={data} />}
+      {kind === "cf" && <CloudflareDomainForm data={data} busy={busy} setBusy={setBusy} done={done} />}
       {adding && (
         <AddressForm key={kind} kind={kind} busy={busy} setBusy={setBusy} data={data} done={done} />
       )}
@@ -196,7 +212,7 @@ export function ParentSelect({
   value: string;
   setValue: (v: string) => void;
 }) {
-  const choices = accounts.filter((a) => a.provider !== "forward_virtual" && a.isCatchAll);
+  const choices = accounts.filter((a) => isSyncableProvider(a.provider) && a.isCatchAll);
   return (
     <Field
       label="总收集邮箱"
@@ -595,46 +611,143 @@ const CF_WORKER_SNIPPET = `export default {
   },
 };`;
 
-function CloudflareGuide({ data }: { data: Mailboxes }) {
+function CloudflareDomainForm({
+  data,
+  busy,
+  setBusy,
+  done,
+}: {
+  data: Mailboxes;
+  busy: boolean;
+  setBusy: (v: boolean) => void;
+  done: () => void;
+}) {
+  const toast = useToast();
+  const [domainInput, setDomainInput] = useState("");
+  const [name, setName] = useState("");
+  const [group, setGroup] = useState("Cloudflare 域名");
+  const [notes, setNotes] = useState("");
+  const [error, setError] = useState("");
+  const normalized = normalizeCloudflareDomain(domainInput);
+  const valid = !domainInput.trim() || isValidDomainName(normalized);
+
+  async function submit() {
+    if (busy) return;
+    if (!isValidDomainName(normalized)) {
+      setError("域名格式不正确，例如 moestar.org");
+      return;
+    }
+    setError("");
+    setBusy(true);
+    try {
+      await sendJson("/api/accounts", {
+        provider: "cloudflare_domain",
+        domain: normalized,
+        displayName: name.trim(),
+        groupName: group.trim() || "Cloudflare 域名",
+        notes: notes.trim(),
+      });
+      toast.success("已添加 Cloudflare 域名 " + normalized);
+      done();
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <div className="space-y-4 text-sm leading-6 text-slate-700">
-      <p>在 Cloudflare Email Routing 创建 Email Worker，粘贴下方代码，再将收件规则指向该 Worker。</p>
-      <div className="rounded-xl bg-slate-50 p-4 text-xs">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <code>MAILHUB_WEBHOOK_URL</code>
-          <CopyButton value={data.cloudflareWebhookUrl} label="复制地址" size="xs" />
-        </div>
-        <code className="block break-anywhere leading-5 text-quiet">{data.cloudflareWebhookUrl}</code>
-        <div className="mb-1 mt-5 flex flex-wrap items-center gap-2">
-          <code>INBOUND_WEBHOOK_SECRET</code>
-          {data.webhookConfigured ? (
-            <span className="tag tag-ok">已配置</span>
-          ) : (
-            <span className="tag tag-warn">待配置</span>
-          )}
-        </div>
-        <p className="hint">在 Worker 中添加同名机密，使用 MailHub 的 Webhook 密钥。</p>
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-          <Link href="/admin/settings#webhook" className="link">
-            密钥与连接测试
-            <ChevronRight className="size-3.5" />
-          </Link>
-          <a
-            href={SETUP_GUIDE_SECTIONS.webhook}
-            target="_blank"
-            rel="noreferrer"
-            className="link"
+    <div className="space-y-5">
+      <form
+        id="new-cf-domain"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+        autoComplete="off"
+      >
+        <fieldset disabled={busy} className="min-w-0 space-y-4">
+          <Field
+            label="域名"
+            hint={
+              normalized && valid
+                ? "将统一接收 " + cloudflareDomainEmail(normalized) + " 的所有邮件"
+                : "例如 moestar.org（自动去除 *@、@ 或 https://）"
+            }
           >
-            <BookOpen className="size-4" />
-            查看 Cloudflare 完整配置手册
-            <ExternalLink className="size-3.5" />
-          </a>
-        </div>
-      </div>
-      <CopyButton label="复制 Worker 代码" size="md" variant="primary" value={CF_WORKER_SNIPPET} />
+            <input
+              className="control"
+              type="text"
+              autoComplete="off"
+              required
+              maxLength={253}
+              value={domainInput}
+              placeholder="moestar.org"
+              onChange={(e) => {
+                setDomainInput(e.target.value);
+                setError("");
+              }}
+            />
+          </Field>
+          <NameGroup
+            name={name}
+            setName={setName}
+            group={group}
+            setGroup={setGroup}
+            accounts={data.accounts}
+          />
+          <Field label="备注">
+            <textarea
+              rows={2}
+              className="control resize-y"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              maxLength={300}
+              placeholder="可选"
+            />
+          </Field>
+          <Feedback error={error} />
+        </fieldset>
+      </form>
       <details className="fold">
-        <summary>查看 Worker 代码</summary>
-        <div>
+        <summary>查看 Cloudflare Worker 配置说明与代码</summary>
+        <div className="space-y-4 pt-1 text-sm leading-6 text-slate-700">
+          <p>
+            在 Cloudflare Email Routing 创建 Email Worker 并粘贴下方代码，再将目标域名收件规则（如 Catch-All）指向该 Worker。
+          </p>
+          <div className="rounded-xl bg-slate-50 p-4 text-xs">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <code>MAILHUB_WEBHOOK_URL</code>
+              <CopyButton value={data.cloudflareWebhookUrl} label="复制地址" size="xs" />
+            </div>
+            <code className="block break-anywhere leading-5 text-quiet">{data.cloudflareWebhookUrl}</code>
+            <div className="mb-1 mt-5 flex flex-wrap items-center gap-2">
+              <code>INBOUND_WEBHOOK_SECRET</code>
+              {data.webhookConfigured ? (
+                <span className="tag tag-ok">已配置</span>
+              ) : (
+                <span className="tag tag-warn">待配置</span>
+              )}
+            </div>
+            <p className="hint">在 Worker 中添加同名机密，使用 MailHub 的 Webhook 密钥。</p>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+              <Link href="/admin/settings#webhook" className="link">
+                密钥与连接测试
+                <ChevronRight className="size-3.5" />
+              </Link>
+              <a
+                href={SETUP_GUIDE_SECTIONS.webhook}
+                target="_blank"
+                rel="noreferrer"
+                className="link"
+              >
+                <BookOpen className="size-4" />
+                查看 Cloudflare 完整配置手册
+                <ExternalLink className="size-3.5" />
+              </a>
+            </div>
+          </div>
+          <CopyButton label="复制 Worker 代码" size="md" variant="primary" value={CF_WORKER_SNIPPET} />
           <pre className="custom-scrollbar max-h-60 overflow-auto rounded-lg bg-slate-900 p-3 text-xs text-slate-100">
             {CF_WORKER_SNIPPET}
           </pre>

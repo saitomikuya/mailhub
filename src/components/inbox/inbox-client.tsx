@@ -38,6 +38,7 @@ import type {
   FilterMode,
 } from "@/components/inbox/model";
 import { messageOf, requestJson, sendJson, useDebouncedText, useResource } from "@/lib/client";
+import { isCloudflareDomainProvider, isSyncableProvider } from "@/lib/mail/providers";
 import { cn } from "@/lib/utils";
 import type { EmailFilters } from "@/lib/email-filters";
 import "@/app/admin/inbox.css";
@@ -81,6 +82,8 @@ export function AdminInboxClient({
   const toast = useToast();
   const [search, setSearch] = useState("");
   const query = useDebouncedText(search);
+  const [recipient, setRecipient] = useState("");
+  const recipientQuery = useDebouncedText(recipient);
   const [page, setPage] = useState(1);
   const [mode, setMode] = useState<FilterMode>("all");
   const [selected, setSelected] = useState<string[]>([]);
@@ -136,9 +139,17 @@ export function AdminInboxClient({
   const accountId = params.get("accountId") || "";
   const id = params.get("mail") || "";
   const compact = Boolean(id);
+  const accounts = useResource<InboxAccountsResponse>(
+    ACCOUNTS_PATH,
+    initialAccounts ? { key: ACCOUNTS_PATH, value: { accounts: initialAccounts } } : undefined,
+  );
+  const mailboxes = accounts.data?.accounts || [];
+  const activeBox = mailboxes.find((a) => a.id === accountId);
+  const isCfDomain = !!activeBox && isCloudflareDomainProvider(activeBox.provider);
   const filters: EmailFilters = {
     ...(accountId ? { accountId } : {}),
     ...(query ? { q: query } : {}),
+    ...(isCfDomain && recipientQuery ? { recipient: recipientQuery } : {}),
     ...(mode !== "all" ? { [mode]: true } : {}),
   };
   const qs = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
@@ -148,10 +159,6 @@ export function AdminInboxClient({
   const detailPath = id ? "/api/emails/" + encodeURIComponent(id) : null;
   const cachedDetail = id ? detailCacheRef.current.get(id) : undefined;
 
-  const accounts = useResource<InboxAccountsResponse>(
-    ACCOUNTS_PATH,
-    initialAccounts ? { key: ACCOUNTS_PATH, value: { accounts: initialAccounts } } : undefined,
-  );
   const list = useResource<MessagePage>(
     listPath,
     initialList && initialListKey ? { key: "/api/emails?" + initialListKey, value: initialList } : undefined,
@@ -159,6 +166,9 @@ export function AdminInboxClient({
   const detail = useResource<{ email: FullMessage }>(
     detailPath,
     detailPath && cachedDetail ? { key: detailPath, value: { email: cachedDetail } } : undefined,
+  );
+  const recipientSuggestions = useResource<{ recipients: string[] }>(
+    isCfDomain && activeBox ? "/api/accounts/" + encodeURIComponent(activeBox.id) + "/recipients" : null,
   );
 
   useEffect(() => {
@@ -171,8 +181,6 @@ export function AdminInboxClient({
   const total = list.data?.total || 0;
   const count = list.data?.unread || 0;
   const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const mailboxes = accounts.data?.accounts || [];
-  const activeBox = mailboxes.find((a) => a.id === accountId);
   const inError =
     activeBox?.status === "error"
       ? activeBox
@@ -212,12 +220,14 @@ export function AdminInboxClient({
     setView(box, "");
     setPage(1);
     setMode(nextMode);
+    if (box !== accountId) setRecipient("");
     setSelected([]);
     setShowFolders(false);
   }
   function resetAll() {
     reset("all", "");
     setSearch("");
+    setRecipient("");
   }
   useEffect(() => {
     setSelected([]);
@@ -353,7 +363,12 @@ export function AdminInboxClient({
   }
   function markAll() {
     const box = activeBox?.email || "所有邮箱";
-    const scope = [box, folders.find((f) => f.id === mode)?.label, query && "搜索「" + query + "」"]
+    const scope = [
+      box,
+      folders.find((f) => f.id === mode)?.label,
+      isCfDomain && recipientQuery && "收件地址「" + recipientQuery + "」",
+      query && "搜索「" + query + "」",
+    ]
       .filter(Boolean)
       .join(" · ");
     setConfirm({
@@ -423,8 +438,9 @@ export function AdminInboxClient({
   const folderName = folders.find((f) => f.id === mode)!.label;
   const canSync = activeBox
     ? activeBox.status !== "paused" &&
-      (activeBox.provider !== "forward_virtual" || activeBox.parentCatchAllId)
-    : mailboxes.some((a) => a.status !== "paused" && a.provider !== "forward_virtual");
+      (isSyncableProvider(activeBox.provider) ||
+        (activeBox.provider === "forward_virtual" && Boolean(activeBox.parentCatchAllId)))
+    : mailboxes.some((a) => a.status !== "paused" && isSyncableProvider(a.provider));
   if (accounts.data && !mailboxes.length)
     return (
       <div className="flex h-full items-center justify-center bg-white">
@@ -446,7 +462,7 @@ export function AdminInboxClient({
         "inbox",
         compact && "is-reading",
         expanded && id && "expanded",
-        accountId && "single-box",
+        accountId && !isCfDomain && "single-box",
       )}
     >
       <aside className="inbox-sidebar" aria-label="邮箱和筛选">
@@ -541,6 +557,73 @@ export function AdminInboxClient({
               </button>
             ))}
           </div>
+          {isCfDomain && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-line bg-[#f8faff] px-[var(--gutter)] py-2 text-xs">
+              <div className="relative flex min-w-[200px] flex-1 items-center sm:max-w-[280px]">
+                <input
+                  type="text"
+                  list="cf-recipient-list"
+                  value={recipient}
+                  onChange={(e) => {
+                    setRecipient(e.target.value);
+                    setSelected([]);
+                    setPage(1);
+                    if (id) setView(accountId, "");
+                  }}
+                  maxLength={254}
+                  aria-label="按收件地址筛选"
+                  placeholder={"按收件地址筛选，如 netflix@" + (activeBox?.displayName || "domain.com")}
+                  className="control h-8 min-h-0 bg-white pr-7 text-xs"
+                />
+                {recipient && (
+                  <button
+                    type="button"
+                    aria-label="清除收件地址筛选"
+                    onClick={() => {
+                      setRecipient("");
+                      setPage(1);
+                    }}
+                    className="absolute right-1.5 text-quiet hover:text-ink"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                )}
+                <datalist id="cf-recipient-list">
+                  {(recipientSuggestions.data?.recipients || []).map((addr) => (
+                    <option key={addr} value={addr} />
+                  ))}
+                </datalist>
+              </div>
+              {!!recipientSuggestions.data?.recipients?.length && (
+                <div className="flex flex-wrap items-center gap-1" data-sensitive="">
+                  {recipientSuggestions.data.recipients.slice(0, 6).map((addr) => {
+                    const active = recipient.trim().toLowerCase() === addr.toLowerCase();
+                    return (
+                      <button
+                        key={addr}
+                        type="button"
+                        onClick={() => {
+                          setRecipient(active ? "" : addr);
+                          setSelected([]);
+                          setPage(1);
+                          if (id) setView(accountId, "");
+                        }}
+                        className={cn(
+                          "max-w-[190px] truncate rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+                          active
+                            ? "border-accent bg-[#e4ecff] font-medium text-accent"
+                            : "border-line bg-white text-quiet hover:border-slate-300 hover:text-ink",
+                        )}
+                        title={addr}
+                      >
+                        {addr}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
           {accounts.error && (
             <Feedback error={accounts.error} retry={accounts.reload} className="mx-3 mb-2" />
           )}

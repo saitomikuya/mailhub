@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { extractDomainFromWildcard, isCloudflareDomainProvider } from "@/lib/mail/providers";
 import { ProviderIcon } from "../brand";
 import { IconButton, SearchField } from "../ui";
 import type { FilterMode, Mailbox } from "./model";
@@ -145,7 +146,8 @@ export function MailFolders({
                 {open &&
                   rows.map((a) => {
                     const active = a.id === accountId;
-                    const prefix = a.email.split("@")[0];
+                    const isCf = isCloudflareDomainProvider(a.provider);
+                    const prefix = isCf ? extractDomainFromWildcard(a.email) : a.email.split("@")[0];
                     const name = a.displayName?.trim() || "";
                     const singleLine = !name || name === prefix || name === a.email;
                     const label = name || prefix;

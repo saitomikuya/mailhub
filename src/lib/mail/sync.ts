@@ -1,10 +1,11 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, notInArray } from "drizzle-orm";
 import { getDb, withAccountLock } from "@/db";
 import { accounts } from "@/db/schema";
 import { decryptJson, encryptJson } from "@/lib/crypto";
 import { syncGmailAccount } from "./gmail";
 import { syncImapAccount } from "./imap";
 import { syncOutlookAccount } from "./outlook";
+import { PASSIVE_PROVIDERS } from "./providers";
 import type {
   AccountCredentials,
   GmailOAuthCredentials,
@@ -43,6 +44,7 @@ async function resolveSync(accountId: string): Promise<SyncResult> {
     .where(eq(accounts.id, accountId));
   if (!target) throw new Error("邮箱不存在");
   if (target.status === "paused") return { fetched: 0, inserted: 0, paused: true };
+  if (target.provider === "cloudflare_domain") return { fetched: 0, inserted: 0 };
   if (target.provider === "forward_virtual") {
     if (!target.parent) return { fetched: 0, inserted: 0 };
     const [parent] = await db
@@ -51,7 +53,7 @@ async function resolveSync(accountId: string): Promise<SyncResult> {
       .where(
         and(
           eq(accounts.id, target.parent),
-          ne(accounts.provider, "forward_virtual"),
+          notInArray(accounts.provider, [...PASSIVE_PROVIDERS]),
           eq(accounts.isCatchAll, true),
         ),
       );

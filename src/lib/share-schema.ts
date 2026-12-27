@@ -29,6 +29,7 @@ const shareRuleBaseObject = z.object({
     .object({
       senderDomains: z.array(z.string().max(250)).max(100).optional(),
       senderEmails: z.array(z.string().max(250)).max(100).optional(),
+      recipientEmails: z.array(z.string().max(254)).max(200).optional(),
       subjectKeywords: z.array(z.string().max(250)).max(100).optional(),
       subjectRegex: z.string().optional(),
       bodyKeywords: z.array(z.string().max(250)).max(100).optional(),

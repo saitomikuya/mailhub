@@ -44,6 +44,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (current.provider === "forward_virtual") {
         if (parsed.data.isCatchAll) throw new RequestError("转发地址无法作为总收集邮箱");
         if (parsed.data.parentCatchAllId) await validateParent(tx, parsed.data.parentCatchAllId);
+      } else if (current.provider === "cloudflare_domain") {
+        if (parsed.data.isCatchAll) throw new RequestError("Cloudflare 域名不支持设为总收集邮箱");
+        if (parsed.data.parentCatchAllId) throw new RequestError("Cloudflare 域名不支持绑定总收集邮箱");
       } else if (parsed.data.parentCatchAllId) throw new RequestError("只有转发地址可以绑定总收集邮箱");
       if (current.isCatchAll && parsed.data.isCatchAll === false) {
         const [child] = await tx

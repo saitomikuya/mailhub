@@ -57,6 +57,7 @@ describe("import formats", () => {
     expect(detectMailBrand("gmail_oauth", "user@custom.com")).toBe("gmail");
     expect(detectMailBrand("outlook_oauth", "user@custom.com")).toBe("outlook");
     expect(detectMailBrand("forward_virtual", "user@qq.com")).toBe("forward");
+    expect(detectMailBrand("cloudflare_domain", "*@moestar.org")).toBe("cloudflare");
     expect(detectMailBrand("imap", "12345@qq.com")).toBe("qq");
     expect(detectMailBrand("imap", "name@foxmail.com")).toBe("foxmail");
     expect(detectMailBrand("imap", "name@163.com")).toBe("netease163");
@@ -123,6 +124,21 @@ describe("share editor and policy", () => {
     expect(draft.disabledDefaults).toEqual(["reset your password"]);
     const payload = getPayload(draft, undefined, rule);
     expect(payload.blacklistConfig.disabledDefaultKeywords).toEqual(["reset your password"]);
+    expect(shareRuleBodySchema.safeParse(payload).success).toBe(true);
+  });
+  it("round-trips recipientEmails in share draft and schema", () => {
+    const cfBox = {
+      id: accountId,
+      email: "*@moestar.org",
+      displayName: "moestar.org",
+      groupName: "Cloudflare 域名",
+      provider: "cloudflare_domain" as const,
+    };
+    const draft = initialDraft({}, [cfBox]);
+    draft.name = "CF Netflix";
+    draft.recipientEmails = "Netflix@moestar.org，apple@moestar.org";
+    const payload = getPayload(draft);
+    expect(payload.whitelistConfig.recipientEmails).toEqual(["netflix@moestar.org", "apple@moestar.org"]);
     expect(shareRuleBodySchema.safeParse(payload).success).toBe(true);
   });
   it("converts comma-separated senders into exact addresses and domain matches", () => {
