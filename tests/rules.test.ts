@@ -90,6 +90,30 @@ describe("share rule evaluation", () => {
     expect(res.blockedByBlacklist).toBe(true);
   });
 
+  it("allows genuine French Apple receipts mentioning purchase password preferences", () => {
+    const applePreset = SHARE_RULE_PRESETS.find((p) => p.id === "apple-receipt")!;
+    const appleRule = {
+      accountIds: [ACCOUNT_ID],
+      whitelistConfig: applePreset.whitelistConfig,
+      blacklistConfig: applePreset.blacklistConfig,
+      timeWindowMinutes: null,
+    };
+    const res = evaluateEmailAgainstRule(
+      {
+        id: "e-fr-receipt-ok",
+        accountId: ACCOUNT_ID,
+        fromAddress: "no_reply@email.apple.com",
+        subject: "Votre reçu Apple",
+        textBody:
+          "TOTAL 17,99 €. Découvrez comment gérer les préférences applicables au mot de passe pour les achats dans iTunes, Apple Books et l’App Store.",
+        receivedAt: new Date("2026-10-08T21:46:22Z"),
+      },
+      appleRule,
+    );
+    expect(res.allowed).toBe(true);
+    expect(res.blockedByBlacklist).toBe(false);
+  });
+
   it("rejects emails outside the configured time window", () => {
     const now = new Date("2026-12-27T10:00:00Z");
     const res = evaluateEmailAgainstRule(
