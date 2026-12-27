@@ -57,6 +57,7 @@ export interface WhitelistConfig {
 
 export interface BlacklistConfig {
   useDefaultSensitivePreset: boolean;
+  disabledDefaultKeywords?: string[];
   keywords?: string[];
   regex?: string;
 }

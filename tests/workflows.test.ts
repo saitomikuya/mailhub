@@ -99,6 +99,32 @@ describe("share editor and policy", () => {
     expect(evaluateEmailAgainstRule(email, rule).allowed).toBe(true);
     expect(evaluateEmailAgainstRule({ ...email, id: "later" }, rule).allowed).toBe(false);
   });
+  it("round-trips disabledDefaultKeywords through draft, payload, and schema", () => {
+    const rule: Rule = {
+      ...SHARE_RULE_PRESETS[1],
+      id,
+      name: "Apple",
+      token: "apple-demo",
+      isActive: true,
+      hasPasscode: false,
+      blacklistConfig: {
+        useDefaultSensitivePreset: true,
+        disabledDefaultKeywords: ["reset your password"],
+        keywords: ["custom-block"],
+      },
+      expiresAt: null,
+      accountIds: [accountId],
+      sourceEmailId: null,
+      customExtractRegex: null,
+      accessCount: 0,
+      lastAccessAt: null,
+    };
+    const draft = initialDraft({ rule }, [box]);
+    expect(draft.disabledDefaults).toEqual(["reset your password"]);
+    const payload = getPayload(draft, undefined, rule);
+    expect(payload.blacklistConfig.disabledDefaultKeywords).toEqual(["reset your password"]);
+    expect(shareRuleBodySchema.safeParse(payload).success).toBe(true);
+  });
   it("converts comma-separated senders into exact addresses and domain matches", () => {
     const draft = initialDraft({}, [box]);
     draft.senders = "@corp.invalid，team@example.invalid, corp.invalid";

@@ -37,7 +37,8 @@ const shareRuleBaseObject = z.object({
   blacklistConfig: z
     .object({
       useDefaultSensitivePreset: z.boolean().default(true),
-      keywords: z.array(z.string().max(250)).max(100).optional(),
+      disabledDefaultKeywords: z.array(z.string().max(250)).max(150).optional(),
+      keywords: z.array(z.string().max(250)).max(200).optional(),
       regex: z.string().optional(),
     })
     .optional(),

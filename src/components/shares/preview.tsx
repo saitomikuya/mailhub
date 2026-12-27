@@ -42,7 +42,15 @@ export function usePreview(key: string | null) {
   };
 }
 
-function PreviewRow({ email, otp }: { email: Candidate; otp: boolean }) {
+function PreviewRow({
+  email,
+  otp,
+  onExcludeTerm,
+}: {
+  email: Candidate;
+  otp: boolean;
+  onExcludeTerm?: (term: string) => void;
+}) {
   const hasLinks = Boolean(email.actionLinks?.length);
   const note = email.reason
     ? "拦截 · " + (email.blockedTerm || "敏感内容")
@@ -70,13 +78,30 @@ function PreviewRow({ email, otp }: { email: Candidate; otp: boolean }) {
       {note && (
         <p className={cn("mt-0.5 break-anywhere", email.reason ? "text-red-700" : "text-amber-800")}>
           {note}
+          {email.reason && email.blockedTerm && onExcludeTerm && (
+            <button
+              type="button"
+              className="link ml-2 text-[11px]"
+              onClick={() => onExcludeTerm(email.blockedTerm!)}
+            >
+              忽略此词
+            </button>
+          )}
         </p>
       )}
     </div>
   );
 }
 
-export function Preview({ preview, otp }: { preview: ReturnType<typeof usePreview>; otp: boolean }) {
+export function Preview({
+  preview,
+  otp,
+  onExcludeTerm,
+}: {
+  preview: ReturnType<typeof usePreview>;
+  otp: boolean;
+  onExcludeTerm?: (term: string) => void;
+}) {
   const { data, error, busy, reload } = preview;
   const visible = data?.matched.filter((m) => !m.expired && !m.limited) || [];
   const hidden = [
@@ -136,7 +161,7 @@ export function Preview({ preview, otp }: { preview: ReturnType<typeof usePrevie
                   className="custom-scrollbar max-h-52 overflow-y-auto"
                 >
                   {hidden.map((email) => (
-                    <PreviewRow key={email.id} email={email} otp={otp} />
+                    <PreviewRow key={email.id} email={email} otp={otp} onExcludeTerm={onExcludeTerm} />
                   ))}
                 </div>
               </details>

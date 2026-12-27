@@ -101,6 +101,9 @@ export function initialDraft({ rule, preset, source }: EditorSource, boxes: Box[
     subjectRegex: wl?.subjectRegex || "",
     bodyKeywords: list(wl?.bodyKeywords),
     useDefault: bl?.useDefaultSensitivePreset ?? true,
+    disabledDefaults: (bl?.disabledDefaultKeywords ?? [])
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
     blacklist: list(bl?.keywords),
     blacklistRegex: bl?.regex || "",
     timeWindowMinutes: base ? String(base.timeWindowMinutes ?? "") : init.timeWindowMinutes,
@@ -158,6 +161,7 @@ export function scopeFor(d: Draft, sourceId?: string) {
     whitelistConfig,
     blacklistConfig: {
       useDefaultSensitivePreset: d.useDefault,
+      disabledDefaultKeywords: d.disabledDefaults,
       keywords: values(d.blacklist),
       regex: d.blacklistRegex.trim() || undefined,
     },

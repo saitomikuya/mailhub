@@ -9,13 +9,17 @@ export const DEFAULT_SENSITIVE_BLACKLIST: string[] = [
   "change your password",
   "your password has been changed",
   "account recovery",
-  "recovery email",
+  "recovery email changed",
+  "added a recovery email",
   "email address changed",
-  "change email",
+  "change your email address",
+  "changed your email address",
   "security alert",
   "suspicious sign-in",
   "unauthorized access",
-  "two-factor",
+  "two-factor disabled",
+  "disable two-factor",
+  "two-factor authentication disabled",
   "2fa disabled",
   "disable verification",
   "billing address changed",
@@ -389,10 +393,11 @@ export function evaluateEmailAgainstRule(
 
   // 4. Blacklist check (any hit forces DENY)
   const bl = rule.blacklistConfig ?? { useDefaultSensitivePreset: true };
-  const blockTerms = [
-    ...(bl.useDefaultSensitivePreset ? DEFAULT_SENSITIVE_BLACKLIST : []),
-    ...normalizeList(bl.keywords),
-  ];
+  const disabledDefaults = new Set(normalizeList(bl.disabledDefaultKeywords));
+  const defaultTerms = bl.useDefaultSensitivePreset
+    ? DEFAULT_SENSITIVE_BLACKLIST.filter((t) => !disabledDefaults.has(t.toLowerCase()))
+    : [];
+  const blockTerms = [...defaultTerms, ...normalizeList(bl.keywords)];
 
   for (const term of blockTerms) {
     if (term && combinedLower.includes(term)) {

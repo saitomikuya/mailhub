@@ -114,6 +114,62 @@ describe("share rule evaluation", () => {
     expect(res.blockedByBlacklist).toBe(false);
   });
 
+  it("allows harmless footers mentioning two-factor authentication or email preferences", () => {
+    const res = evaluateEmailAgainstRule(
+      {
+        id: "e-footer-ok",
+        accountId: ACCOUNT_ID,
+        fromAddress: "info@account.netflix.com",
+        subject: "Your Netflix temporary access code",
+        textBody:
+          "Your code is 8492. You can manage two-factor authentication and change email preferences in settings.",
+        receivedAt: new Date("2026-12-27T09:55:00Z"),
+      },
+      rule,
+      new Date("2026-12-27T10:00:00Z"),
+    );
+    expect(res.allowed).toBe(true);
+    expect(res.blockedByBlacklist).toBe(false);
+  });
+
+  it("respects per-share disabledDefaultKeywords while keeping other default rules active", () => {
+    const customRule = {
+      accountIds: [ACCOUNT_ID],
+      whitelistConfig: { senderDomains: ["openai.com"] },
+      blacklistConfig: {
+        useDefaultSensitivePreset: true,
+        disabledDefaultKeywords: ["reset your password"],
+      },
+      timeWindowMinutes: null,
+    };
+    expect(
+      evaluateEmailAgainstRule(
+        {
+          id: "e-otp-allowed",
+          accountId: ACCOUNT_ID,
+          fromAddress: "noreply@tm.openai.com",
+          subject: "Your ChatGPT code is 336920",
+          textBody: "If this wasn't you, please reset your password immediately.",
+          receivedAt: new Date("2026-12-27T09:55:00Z"),
+        },
+        customRule,
+      ).allowed,
+    ).toBe(true);
+    expect(
+      evaluateEmailAgainstRule(
+        {
+          id: "e-recovery-still-blocked",
+          accountId: ACCOUNT_ID,
+          fromAddress: "noreply@tm.openai.com",
+          subject: "Account recovery notice",
+          textBody: "Someone initiated account recovery.",
+          receivedAt: new Date("2026-12-27T09:55:00Z"),
+        },
+        customRule,
+      ).blockedByBlacklist,
+    ).toBe(true);
+  });
+
   it("rejects emails outside the configured time window", () => {
     const now = new Date("2026-12-27T10:00:00Z");
     const res = evaluateEmailAgainstRule(

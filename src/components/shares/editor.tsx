@@ -1,7 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { AlertTriangle, Eye, LockKeyhole, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Eye, LockKeyhole, Plus, ShieldCheck, X } from "lucide-react";
+import { DEFAULT_SENSITIVE_BLACKLIST } from "@/lib/rules";
 import { cn } from "@/lib/utils";
 import { messageOf, sendJson } from "@/lib/client";
 import { ConfirmDialog } from "../confirm-dialog";
@@ -153,6 +154,37 @@ export function ShareEditor({
   function set<K extends keyof Draft>(key: K, value: Draft[K]) {
     patch({ [key]: value });
   }
+  function toggleDefaultTerm(term: string) {
+    const key = term.trim().toLowerCase();
+    const exists = draft.disabledDefaults.includes(key);
+    patch({
+      disabledDefaults: exists
+        ? draft.disabledDefaults.filter((t) => t !== key)
+        : [...draft.disabledDefaults, key],
+    });
+  }
+  function excludeBlockedTerm(term: string) {
+    const key = term.trim().toLowerCase();
+    const isDefault = DEFAULT_SENSITIVE_BLACKLIST.some((t) => t.toLowerCase() === key);
+    if (draft.useDefault && isDefault) {
+      if (!draft.disabledDefaults.includes(key)) {
+        patch({ disabledDefaults: [...draft.disabledDefaults, key] });
+      }
+      return;
+    }
+    const customList = draft.blacklist
+      .split(/[\n,，;；]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const nextCustom = customList.filter((s) => s.toLowerCase() !== key);
+    if (nextCustom.length !== customList.length) {
+      patch({ blacklist: nextCustom.join("，") });
+    }
+  }
+  const disabledSet = new Set(draft.disabledDefaults);
+  const enabledDefaultCount = DEFAULT_SENSITIVE_BLACKLIST.filter(
+    (t) => !disabledSet.has(t.toLowerCase()),
+  ).length;
   function changeMode(mode: Draft["mode"]) {
     if (draft.mode === mode) return;
     patch(defaults(mode));
@@ -624,6 +656,49 @@ export function ShareEditor({
                     />
                     拦截重置密码、安全提醒等敏感邮件
                   </label>
+                  {draft.useDefault && (
+                    <details className="fold" open={draft.disabledDefaults.length > 0 || undefined}>
+                      <summary>
+                        管理默认敏感词（已启用 {enabledDefaultCount} / {DEFAULT_SENSITIVE_BLACKLIST.length}）
+                      </summary>
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="hint">点击关键词即可针对当前分享停用或恢复。</span>
+                          {draft.disabledDefaults.length > 0 && (
+                            <button
+                              type="button"
+                              className="link text-xs"
+                              onClick={() => set("disabledDefaults", [])}
+                            >
+                              恢复全部默认词
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {DEFAULT_SENSITIVE_BLACKLIST.map((term) => {
+                            const disabled = disabledSet.has(term.toLowerCase());
+                            return (
+                              <button
+                                key={term}
+                                type="button"
+                                aria-pressed={!disabled}
+                                onClick={() => toggleDefaultTerm(term)}
+                                className={cn(
+                                  "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                                  disabled
+                                    ? "border-dashed border-slate-300 bg-slate-50 text-slate-400 line-through hover:border-slate-400 hover:text-slate-600"
+                                    : "border-red-100 bg-red-50/70 text-red-700 hover:bg-red-100",
+                                )}
+                              >
+                                <span>{term}</span>
+                                {disabled ? <Plus className="size-3" /> : <X className="size-3" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </details>
+                  )}
                   <Field label="拦截关键词">
                     <textarea
                       rows={2}
@@ -707,7 +782,7 @@ export function ShareEditor({
                   {draft.useDefault ? " · 已开启敏感过滤" : ""}
                 </p>
               </div>
-              <Preview preview={preview} otp={otp} />
+              <Preview preview={preview} otp={otp} onExcludeTerm={excludeBlockedTerm} />
             </div>
           </div>
         </form>
