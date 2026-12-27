@@ -5,8 +5,58 @@ export const IMAP_PRESETS = {
     host: "outlook.office365.com",
     domains: ["outlook.com", "hotmail.com", "live.com", "msn.com", "outlook.cn"],
   },
-  qq: { label: "QQ 邮箱", host: "imap.qq.com", domains: ["qq.com", "foxmail.com"] },
-  netease: { label: "163 邮箱", host: "imap.163.com", domains: ["163.com"] },
+  qq: { label: "QQ 邮箱", host: "imap.qq.com", domains: ["qq.com", "vip.qq.com", "foxmail.com"] },
+  netease: { label: "163 邮箱", host: "imap.163.com", domains: ["163.com", "vip.163.com"] },
+  netease126: { label: "126 邮箱", host: "imap.126.com", domains: ["126.com", "vip.126.com"] },
+  yeah: { label: "Yeah 邮箱", host: "imap.yeah.net", domains: ["yeah.net"] },
+  icloud: {
+    label: "iCloud 邮箱",
+    host: "imap.mail.me.com",
+    domains: ["icloud.com", "me.com", "mac.com"],
+  },
+  yahoo: {
+    label: "Yahoo 邮箱",
+    host: "imap.mail.yahoo.com",
+    domains: [
+      "yahoo.com",
+      "yahoo.co.jp",
+      "yahoo.com.hk",
+      "yahoo.com.tw",
+      "ymail.com",
+      "rocketmail.com",
+    ],
+  },
+  sina: {
+    label: "新浪邮箱",
+    host: "imap.sina.com",
+    domains: ["sina.com", "sina.cn", "vip.sina.com"],
+  },
+  aliyun: { label: "阿里邮箱", host: "imap.aliyun.com", domains: ["aliyun.com"] },
+  sohu: { label: "搜狐邮箱", host: "imap.sohu.com", domains: ["sohu.com"] },
+  mail139: { label: "139 邮箱", host: "imap.139.com", domains: ["139.com"] },
+  mail189: { label: "189 邮箱", host: "imap.189.cn", domains: ["189.cn"] },
+  fastmail: {
+    label: "Fastmail",
+    host: "imap.fastmail.com",
+    domains: ["fastmail.com", "fastmail.fm", "fastmail.cn"],
+  },
+  zoho: {
+    label: "Zoho Mail",
+    host: "imap.zoho.com",
+    domains: ["zoho.com", "zohomail.com", "zoho.com.cn"],
+  },
+  yandex: {
+    label: "Yandex Mail",
+    host: "imap.yandex.com",
+    domains: ["yandex.com", "yandex.ru", "ya.ru"],
+  },
+  gmx: { label: "GMX Mail", host: "imap.gmx.com", domains: ["gmx.com", "gmx.de", "gmx.net"] },
+  aol: { label: "AOL Mail", host: "imap.aol.com", domains: ["aol.com"] },
+  mailru: {
+    label: "Mail.ru",
+    host: "imap.mail.ru",
+    domains: ["mail.ru", "bk.ru", "inbox.ru", "list.ru"],
+  },
 } as const;
 export type PresetKey = keyof typeof IMAP_PRESETS;
 

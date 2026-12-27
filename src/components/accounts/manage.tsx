@@ -81,7 +81,7 @@ export function AccountEdit({ box, accounts, close, done }: { accounts: Mailbox[
       >
         <fieldset className="min-w-0 space-y-4" disabled={busy}>
           <div className="flex items-center gap-3">
-            <ProviderIcon provider={box.provider} className="size-10" />
+            <ProviderIcon provider={box.provider} email={box.email} className="size-10" />
             <span className="min-w-0">
               <strong className="block break-anywhere text-sm font-semibold">{box.email}</strong>
               <span className="hint">{PROVIDER_LABELS[box.provider]}</span>

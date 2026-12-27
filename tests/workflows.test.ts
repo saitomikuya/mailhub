@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { detectMailBrand } from "@/components/brand";
 import { inferProvider, parseImportText } from "@/lib/import";
 import { analyzeBaseUrl } from "@/lib/settings-validation";
 import { shareRuleBodySchema, shareRulePatchSchema } from "@/lib/share-schema";
@@ -38,8 +39,34 @@ describe("import formats", () => {
   it("only assigns server defaults for known exact domains", () => {
     expect(inferProvider("a@Gmail.Com")).toBe("gmail");
     expect(inferProvider("a@foxmail.com")).toBe("qq");
+    expect(inferProvider("a@vip.qq.com")).toBe("qq");
     expect(inferProvider("a@outlook.com")).toBe("outlook");
+    expect(inferProvider("a@126.com")).toBe("netease126");
+    expect(inferProvider("a@icloud.com")).toBe("icloud");
+    expect(inferProvider("a@yahoo.com")).toBe("yahoo");
+    expect(inferProvider("a@sina.com")).toBe("sina");
+    expect(inferProvider("a@aliyun.com")).toBe("aliyun");
+    expect(inferProvider("a@139.com")).toBe("mail139");
+    expect(inferProvider("a@189.cn")).toBe("mail189");
+    expect(inferProvider("a@fastmail.com")).toBe("fastmail");
+    expect(inferProvider("a@zoho.com")).toBe("zoho");
+    expect(inferProvider("a@yandex.com")).toBe("yandex");
     expect(inferProvider("a@notgmail.com")).toBeUndefined();
+  });
+  it("detects mainstream mailbox brands from provider and email domain", () => {
+    expect(detectMailBrand("gmail_oauth", "user@custom.com")).toBe("gmail");
+    expect(detectMailBrand("outlook_oauth", "user@custom.com")).toBe("outlook");
+    expect(detectMailBrand("forward_virtual", "user@qq.com")).toBe("forward");
+    expect(detectMailBrand("imap", "12345@qq.com")).toBe("qq");
+    expect(detectMailBrand("imap", "name@foxmail.com")).toBe("foxmail");
+    expect(detectMailBrand("imap", "name@163.com")).toBe("netease163");
+    expect(detectMailBrand("imap", "name@126.com")).toBe("netease126");
+    expect(detectMailBrand("imap", "name@icloud.com")).toBe("icloud");
+    expect(detectMailBrand("imap", "name@yahoo.com")).toBe("yahoo");
+    expect(detectMailBrand("imap", "name@proton.me")).toBe("proton");
+    expect(detectMailBrand("imap", "name@gmail.com")).toBe("gmail");
+    expect(detectMailBrand("imap", "name@outlook.com")).toBe("outlook");
+    expect(detectMailBrand("imap", "name@custom-domain.example")).toBe("imap");
   });
 });
 describe("settings", () => {

@@ -158,7 +158,7 @@ export function MailFolders({
                         className={cn("mailbox-row", active && "active")}
                         onClick={() => onMailbox(active ? "" : a.id)}
                       >
-                        <ProviderIcon provider={a.provider} className="size-[27px]" />
+                        <ProviderIcon provider={a.provider} email={a.email} className="size-[27px]" />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate">
                             {shorthand ? a.email.split("@")[0] : a.displayName}

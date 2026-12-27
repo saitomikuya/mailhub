@@ -334,7 +334,7 @@ export default function AccountsPage() {
                           title={"打开 " + box.email}
                         >
                           <span className="sr-only">打开邮箱 </span>
-                          <ProviderIcon provider={box.provider} className="size-10 rounded-xl" />
+                          <ProviderIcon provider={box.provider} email={box.email} className="size-10 rounded-xl" />
                           <span className="min-w-0">
                             <span className="flex items-center gap-1.5">
                               <strong className="min-w-0 truncate text-[15px] font-semibold group-hover:text-accent">
