@@ -126,7 +126,7 @@ function resolveMessageDate(
   const minMs = Date.UTC(2000, 0, 1);
   const maxMs = Date.now() + 24 * 60 * 60 * 1000;
   for (const val of qqMidValues) {
-    const match = val.match(/(?:^|\b|[^0-9])t(\d{10})t/);
+    const match = val.match(/t(\d{10})t/);
     if (!match) continue;
     const ms = Number(match[1]) * 1000;
     if (Number.isFinite(ms) && ms >= minMs && ms <= maxMs) {
