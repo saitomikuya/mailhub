@@ -120,7 +120,7 @@ export function ConnectMailbox({
         <ConnectOAuth kind={kind} data={data} reauth={reauth} body />
       )}
       {kind === "cf" && <CloudflareDomainForm data={data} busy={busy} setBusy={setBusy} done={done} />}
-      {adding && (
+      {(kind === "forward" || kind === "imap") && (
         <AddressForm key={kind} kind={kind} busy={busy} setBusy={setBusy} data={data} done={done} />
       )}
     </Modal>
