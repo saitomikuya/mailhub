@@ -273,4 +273,69 @@ describe("IMAP UID and cleanup", () => {
     expect(await testImapConnection(imap)).toMatchObject({ ok: true, messageCount: 50 });
     expect(mock.imap.logout).toHaveBeenCalledOnce();
   });
+  it("ranks large initial IMAP sync by INTERNALDATE instead of UID", async () => {
+    const prevMailbox = mock.imap.mailbox;
+    mock.imap.mailbox = { uidValidity: 41n, uidNext: 200, exists: 60 };
+    try {
+      const metadata: Array<{ uid: number; internalDate: Date }> = [];
+      for (let i = 1; i <= 55; i++) {
+        // Newer 2026 emails have lower UIDs (1..55)
+        metadata.push({ uid: i, internalDate: new Date(Date.UTC(2026, 11, 1, 0, i)) });
+      }
+      for (let i = 56; i <= 60; i++) {
+        // Backfilled 2020 emails have higher UIDs (56..60)
+        metadata.push({ uid: i, internalDate: new Date(Date.UTC(2020, 0, i - 55)) });
+      }
+      mock.imap.fetch
+        .mockReturnValueOnce(metadata)
+        .mockImplementationOnce((range: string) => {
+          const ids = range.split(",").map(Number);
+          return ids.map((uid) => ({
+            uid,
+            internalDate: metadata.find((m) => m.uid === uid)?.internalDate,
+            source: raw,
+            flags: new Set<string>(),
+          }));
+        });
+      const result = await syncImapAccount("box", imap, null, false);
+      expect(result.fetched).toBe(50);
+      expect(result.inserted).toBe(50);
+      expect(result.nextCursor).toBe(JSON.stringify({ uidValidity: "41", lastUid: 60 }));
+      const selected = String(mock.imap.fetch.mock.calls[1][0]).split(",").map(Number);
+      expect(selected).not.toContain(60);
+      expect(selected).not.toContain(56);
+      expect(selected).toContain(55);
+      expect(selected).toContain(6);
+      expect(mock.ingest).toHaveBeenCalledWith(
+        expect.objectContaining({ fallbackDate: new Date(Date.UTC(2026, 11, 1, 0, 55)) }),
+      );
+    } finally {
+      mock.imap.mailbox = prevMailbox;
+    }
+  });
+  it("skips ancient historical backfill bursts during incremental IMAP sync", async () => {
+    const prevMailbox = mock.imap.mailbox;
+    mock.imap.mailbox = { uidValidity: 41n, uidNext: 120, exists: 111 };
+    try {
+      const freshDate = new Date();
+      const metadata: Array<{ uid: number; internalDate: Date }> = [];
+      for (let uid = 51; uid <= 110; uid++) {
+        metadata.push({ uid, internalDate: new Date("2020-05-01T00:00:00.000Z") });
+      }
+      metadata.push({ uid: 111, internalDate: freshDate });
+      mock.imap.fetch
+        .mockReturnValueOnce(metadata)
+        .mockReturnValueOnce([{ uid: 111, internalDate: freshDate, source: raw, flags: new Set() }]);
+      const result = await syncImapAccount("box", imap, cursor, false);
+      expect(result.fetched).toBe(1);
+      expect(result.inserted).toBe(1);
+      expect(result.nextCursor).toBe(JSON.stringify({ uidValidity: "41", lastUid: 111 }));
+      expect(mock.imap.fetch.mock.calls[1][0]).toBe("111");
+      expect(mock.ingest).toHaveBeenCalledWith(
+        expect.objectContaining({ remoteId: "41:111", fallbackDate: freshDate }),
+      );
+    } finally {
+      mock.imap.mailbox = prevMailbox;
+    }
+  });
 });

@@ -16,6 +16,7 @@ export interface IngestRawEmailInput {
   isStarred?: boolean;
   envelopeTo?: string;
   isCatchAll?: boolean;
+  fallbackDate?: Date;
 }
 
 export interface IngestResult {
@@ -53,7 +54,7 @@ export async function storedRemoteIds(accountId: string, ids: string[], catchAll
 export async function ingestRawEmail(input: IngestRawEmailInput): Promise<IngestResult> {
   const db = getDb();
 
-  const parsed = await parseRawMime(input.rawBuffer, input.envelopeTo);
+  const parsed = await parseRawMime(input.rawBuffer, input.envelopeTo, input.fallbackDate);
 
   let assignedAccountId = input.accountId;
   if (input.isCatchAll && parsed.forwardingCandidates.length > 0) {

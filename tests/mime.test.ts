@@ -55,4 +55,30 @@ describe("MIME parser & catch-all attribution", () => {
     );
     expect(matched).toBe("virt1");
   });
+
+  it("uses fallbackDate when Date header is missing", async () => {
+    const raw = [
+      "From: System <noreply@example.invalid>",
+      "To: user@example.invalid",
+      "Subject: No Date Header",
+      "",
+      "Hello",
+    ].join("\r\n");
+    const fallback = new Date("2020-07-08T03:30:37.000Z");
+    const parsed = await parseRawMime(Buffer.from(raw, "utf8"), undefined, fallback);
+    expect(parsed.date.toISOString()).toBe(fallback.toISOString());
+  });
+
+  it("parses X-QQ-mid unix timestamp when Date and fallbackDate are missing", async () => {
+    const raw = [
+      "X-QQ-mid: mb4t1594179037t6127668",
+      "From: Team <team@example.invalid>",
+      "To: user@example.invalid",
+      "Subject: Legacy QQ notice",
+      "",
+      "Body",
+    ].join("\r\n");
+    const parsed = await parseRawMime(Buffer.from(raw, "utf8"));
+    expect(parsed.date.getTime()).toBe(1594179037 * 1000);
+  });
 });

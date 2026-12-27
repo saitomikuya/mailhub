@@ -117,6 +117,21 @@ function parseCursor(cursor: string | null): ImapCursor | null {
   return null;
 }
 
+const INITIAL_FETCH_LIMIT = 50;
+const BACKFILL_GUARD_THRESHOLD = 50;
+const BACKFILL_RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+function toValidDate(value: unknown): Date | undefined {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+  }
+  return undefined;
+}
+
 export async function syncImapAccount(
   accountId: string,
   creds: ImapCredentials,
@@ -143,35 +158,128 @@ export async function syncImapAccount(
 
       let highestUid = validCursor?.lastUid ?? 0;
 
+      const ingestFetched = async (msg: {
+        uid: number;
+        flags?: Set<string>;
+        source?: Buffer;
+        internalDate?: unknown;
+      }) => {
+        if (!msg.source) throw new Error("IMAP 未返回邮件内容，稍后将重试");
+        fetched += 1;
+        if (msg.uid > highestUid) highestUid = msg.uid;
+
+        const flags = msg.flags ?? new Set<string>();
+        const remoteId = `${uidValidity}:${msg.uid}`;
+        const ingested = await ingestRawEmail({
+          accountId,
+          remoteId,
+          rawBuffer: Buffer.from(msg.source),
+          isRead: flags.has("\\Seen"),
+          isStarred: flags.has("\\Flagged"),
+          isCatchAll,
+          fallbackDate: toValidDate(msg.internalDate),
+        });
+        if (ingested.inserted) inserted += 1;
+      };
+
       if (
         totalExists > 0 &&
         !(validCursor && mailbox && mailbox.uidNext && mailbox.uidNext <= validCursor.lastUid + 1)
       ) {
-        const range = validCursor
-          ? `${validCursor.lastUid + 1}:*`
-          : `${Math.max(1, totalExists - 49)}:${totalExists}`;
-
-        for await (const msg of client.fetch(
-          range,
-          { uid: true, flags: true, source: true },
-          { uid: Boolean(validCursor) },
-        )) {
-          if (validCursor && msg.uid <= validCursor.lastUid) continue;
-          if (!msg.source) throw new Error("IMAP 未返回邮件内容，稍后将重试");
-          fetched += 1;
-          if (msg.uid > highestUid) highestUid = msg.uid;
-
-          const flags = msg.flags ?? new Set<string>();
-          const remoteId = `${uidValidity}:${msg.uid}`;
-          const ingested = await ingestRawEmail({
-            accountId,
-            remoteId,
-            rawBuffer: Buffer.from(msg.source),
-            isRead: flags.has("\\Seen"),
-            isStarred: flags.has("\\Flagged"),
-            isCatchAll,
+        if (!validCursor && totalExists <= INITIAL_FETCH_LIMIT) {
+          for await (const msg of client.fetch(
+            `1:${totalExists}`,
+            { uid: true, flags: true, internalDate: true, source: true },
+            { uid: false },
+          )) {
+            await ingestFetched(msg);
+          }
+        } else if (!validCursor) {
+          // Large mailbox initial sync: rank by INTERNALDATE instead of UID,
+          // because providers like QQ Mail may backfill older mail with higher UIDs.
+          const candidates: Array<{ uid: number; dateMs: number | null }> = [];
+          for await (const msg of client.fetch(
+            `1:${totalExists}`,
+            { uid: true, internalDate: true },
+            { uid: false },
+          )) {
+            if (msg.uid > highestUid) highestUid = msg.uid;
+            const d = toValidDate(msg.internalDate);
+            candidates.push({ uid: msg.uid, dateMs: d ? d.getTime() : null });
+          }
+          candidates.sort((a, b) => {
+            const ad = a.dateMs ?? -Infinity;
+            const bd = b.dateMs ?? -Infinity;
+            if (ad !== bd) return bd - ad;
+            return b.uid - a.uid;
           });
-          if (ingested.inserted) inserted += 1;
+          const selectedUids = candidates.slice(0, INITIAL_FETCH_LIMIT).map((c) => c.uid);
+          if (selectedUids.length > 0) {
+            for await (const msg of client.fetch(
+              selectedUids.join(","),
+              { uid: true, flags: true, internalDate: true, source: true },
+              { uid: true },
+            )) {
+              await ingestFetched(msg);
+            }
+          }
+        } else {
+          const estimatedGap =
+            mailbox && mailbox.uidNext
+              ? mailbox.uidNext - (validCursor.lastUid + 1)
+              : Number.POSITIVE_INFINITY;
+          if (estimatedGap <= BACKFILL_GUARD_THRESHOLD) {
+            for await (const msg of client.fetch(
+              `${validCursor.lastUid + 1}:*`,
+              { uid: true, flags: true, internalDate: true, source: true },
+              { uid: true },
+            )) {
+              if (msg.uid <= validCursor.lastUid) continue;
+              await ingestFetched(msg);
+            }
+          } else {
+            // Large UID jump: guard against historical backfills (e.g. QQ Mail).
+            const candidates: Array<{ uid: number; dateMs: number | null }> = [];
+            for await (const msg of client.fetch(
+              `${validCursor.lastUid + 1}:*`,
+              { uid: true, internalDate: true },
+              { uid: true },
+            )) {
+              if (msg.uid <= validCursor.lastUid) continue;
+              if (msg.uid > highestUid) highestUid = msg.uid;
+              const d = toValidDate(msg.internalDate);
+              candidates.push({ uid: msg.uid, dateMs: d ? d.getTime() : null });
+            }
+
+            let selectedUids: number[];
+            if (candidates.length <= BACKFILL_GUARD_THRESHOLD) {
+              selectedUids = candidates.map((c) => c.uid);
+            } else {
+              const cutoff = Date.now() - BACKFILL_RECENT_WINDOW_MS;
+              const hasAnyDate = candidates.some((c) => c.dateMs !== null);
+              const pool = hasAnyDate
+                ? candidates.filter((c) => c.dateMs !== null && c.dateMs >= cutoff)
+                : candidates;
+              pool.sort((a, b) => {
+                const ad = a.dateMs ?? -Infinity;
+                const bd = b.dateMs ?? -Infinity;
+                if (ad !== bd) return bd - ad;
+                return b.uid - a.uid;
+              });
+              selectedUids = pool.slice(0, INITIAL_FETCH_LIMIT).map((c) => c.uid);
+            }
+
+            if (selectedUids.length > 0) {
+              for await (const msg of client.fetch(
+                selectedUids.join(","),
+                { uid: true, flags: true, internalDate: true, source: true },
+                { uid: true },
+              )) {
+                if (msg.uid <= validCursor.lastUid) continue;
+                await ingestFetched(msg);
+              }
+            }
+          }
         }
       }
 

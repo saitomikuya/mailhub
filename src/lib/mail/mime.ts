@@ -104,7 +104,43 @@ export function extractForwardingCandidates(
   return candidates;
 }
 
-export async function parseRawMime(rawBuffer: Buffer, envelopeTo?: string): Promise<ParsedEmailMessage> {
+function resolveMessageDate(
+  parsedDate: unknown,
+  headers: Map<string, HeaderValue>,
+  fallbackDate?: Date,
+): Date {
+  if (parsedDate instanceof Date && !Number.isNaN(parsedDate.getTime())) {
+    return parsedDate;
+  }
+  if (fallbackDate instanceof Date && !Number.isNaN(fallbackDate.getTime())) {
+    return fallbackDate;
+  }
+  const receivedValues = headerValueToStrings(headers.get("received"));
+  for (const val of receivedValues) {
+    const idx = val.lastIndexOf(";");
+    if (idx === -1) continue;
+    const candidate = new Date(val.slice(idx + 1).trim());
+    if (!Number.isNaN(candidate.getTime())) return candidate;
+  }
+  const qqMidValues = headerValueToStrings(headers.get("x-qq-mid"));
+  const minMs = Date.UTC(2000, 0, 1);
+  const maxMs = Date.now() + 24 * 60 * 60 * 1000;
+  for (const val of qqMidValues) {
+    const match = val.match(/(?:^|\b|[^0-9])t(\d{10})t/);
+    if (!match) continue;
+    const ms = Number(match[1]) * 1000;
+    if (Number.isFinite(ms) && ms >= minMs && ms <= maxMs) {
+      return new Date(ms);
+    }
+  }
+  return new Date();
+}
+
+export async function parseRawMime(
+  rawBuffer: Buffer,
+  envelopeTo?: string,
+  fallbackDate?: Date,
+): Promise<ParsedEmailMessage> {
   // PostgreSQL text and JSONB cannot store NUL. Keep the original raw bytes and
   // attachments untouched while normalizing decoded display strings.
   const clean = (s: string) => s.replaceAll("\0", "");
@@ -147,7 +183,7 @@ export async function parseRawMime(rawBuffer: Buffer, envelopeTo?: string): Prom
     fromName: clean(fromName),
     toAddresses: toAddresses.map(clean),
     subject: clean(parsed.subject ?? "").trim(),
-    date: parsed.date instanceof Date && !Number.isNaN(parsed.date.getTime()) ? parsed.date : new Date(),
+    date: resolveMessageDate(parsed.date, parsed.headers, fallbackDate),
     text: clean(text),
     html: clean(html),
     attachments,
