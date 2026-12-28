@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAccountDueForSync, isPermanentAuthError } from "@/lib/mail/backoff";
+import { isAccountDueForSync, isPermanentAuthError, isTransientNetworkError } from "@/lib/mail/backoff";
 
 describe("worker sync scheduling & error backoff", () => {
   const baseNow = new Date("2026-12-27T12:00:00Z").getTime();
@@ -106,5 +106,14 @@ describe("worker sync scheduling & error backoff", () => {
         baseNow,
       ),
     ).toBe(true);
+  });
+
+  it("classifies transient network errors without confusing auth errors", () => {
+    expect(isTransientNetworkError("Failed to establish connection in required time")).toBe(true);
+    expect(isTransientNetworkError("read ECONNRESET")).toBe(true);
+    expect(isTransientNetworkError("ETIMEDOUT")).toBe(true);
+    expect(isTransientNetworkError("invalid_grant")).toBe(false);
+    expect(isTransientNetworkError("Insufficient Permission")).toBe(false);
+    expect(isTransientNetworkError(null)).toBe(false);
   });
 });

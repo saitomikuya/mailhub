@@ -64,7 +64,7 @@ export function AccountEdit({ box, accounts, close, done }: { accounts: Mailbox[
   }
   return (
     <Modal
-      title="编辑邮箱"
+      title={cfDomain ? "编辑域名" : "编辑邮箱"}
       onClose={close}
       busy={busy}
       dismiss={false}
@@ -101,6 +101,7 @@ export function AccountEdit({ box, accounts, close, done }: { accounts: Mailbox[
             group={group}
             setGroup={setGroup}
             accounts={accounts}
+            namePlaceholder={cfDomain ? "默认使用域名" : "默认使用邮箱前缀"}
           />
           {forward ? (
             <ParentSelect accounts={accounts} value={parent} setValue={setParent} />

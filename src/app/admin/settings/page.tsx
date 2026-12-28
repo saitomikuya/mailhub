@@ -57,7 +57,18 @@ const fields: Record<Section, SettingKey[]> = {
 };
 const sources = { db: "已保存", env: "来自环境变量", none: "未设置" };
 
-function GuideCallout({ href, text }: { href: string; text: string }) {
+function GuideCallout({ href, text, compact = false }: { href: string; text: string; compact?: boolean }) {
+  if (compact) {
+    return (
+      <div className="flex justify-end pt-1">
+        <a className="link text-xs text-quiet hover:text-accent" href={href} target="_blank" rel="noreferrer">
+          <BookOpen className="size-3.5" />
+          配置说明
+          <ArrowUpRight className="size-3" />
+        </a>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-100 bg-[#f5f8ff] px-3.5 py-2.5 text-[13px] text-slate-700">
       <span className="flex min-w-0 items-center gap-2">
@@ -397,7 +408,7 @@ export default function SettingsPage() {
           {field.source === "db" && (
             <button
               disabled={busy}
-              className="text-xs font-medium hover:text-red-700 hover:underline"
+              className="rounded-md border border-transparent px-1.5 py-0.5 text-xs font-medium text-quiet hover:border-red-200 hover:bg-red-50 hover:text-red-700"
               onClick={() =>
                 setConfirm({
                   title: "清除已保存的值？",
@@ -475,6 +486,7 @@ export default function SettingsPage() {
               </details>
               <GuideCallout
                 href={SETUP_GUIDE_SECTIONS.site}
+                compact={state.site === "已配置"}
                 text="不知道如何配置 HTTPS 域名反向代理（Caddy / Nginx）？"
               />
             </>,
@@ -517,6 +529,7 @@ export default function SettingsPage() {
                 )}
                 <GuideCallout
                   href={SETUP_GUIDE_SECTIONS[kind]}
+                  compact={state[kind] === "已配置"}
                   text={
                     kind === "gmail"
                       ? "不会创建 Google Cloud OAuth 应用，或遇到 7 天授权过期？"
@@ -559,6 +572,7 @@ export default function SettingsPage() {
               />
               <GuideCallout
                 href={SETUP_GUIDE_SECTIONS.webhook}
+                compact={state.webhook === "已配置"}
                 text="不会部署 Cloudflare Email Worker 或绑定收信路由规则？"
               />
             </>,

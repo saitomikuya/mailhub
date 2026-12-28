@@ -64,6 +64,7 @@ export function sendJson<T = { ok: boolean }>(
 
 const RESOURCE_CACHE_LIMIT = 40;
 const resourceCache = new Map<string, unknown>();
+const inflightPrefetch = new Map<string, Promise<unknown>>();
 
 function cacheSet(key: string, value: unknown) {
   if (resourceCache.has(key)) resourceCache.delete(key);
@@ -75,8 +76,29 @@ function cacheSet(key: string, value: unknown) {
   }
 }
 
-// Keep data on a quiet refresh, but never show the old mailbox under a new filter.
-export function useResource<T>(path: string | null, initial?: { key: string; value: T }) {
+export function prefetchResource<T = unknown>(path: string | null | undefined): void {
+  if (!path || typeof window === "undefined") return;
+  if (resourceCache.has(path) || inflightPrefetch.has(path)) return;
+  const promise = requestJson<T>(path)
+    .then((value) => {
+      cacheSet(path, value);
+      return value;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      inflightPrefetch.delete(path);
+    });
+  inflightPrefetch.set(path, promise);
+}
+
+// Keep data on a quiet refresh, and optionally keep previous data while switching filters
+// so lists transition smoothly without flashing skeletons.
+export function useResource<T>(
+  path: string | null,
+  initial?: { key: string; value: T },
+  options?: { keepPrevious?: boolean },
+) {
+  const keepPrevious = Boolean(options?.keepPrevious);
   const [result, setResult] = useState<{ key: string; value?: T; error?: string } | undefined>(() => {
     if (initial && initial.key === path) {
       cacheSet(initial.key, initial.value);
@@ -88,6 +110,13 @@ export function useResource<T>(path: string | null, initial?: { key: string; val
     return undefined;
   });
   const [refreshing, setRefreshing] = useState(false);
+  const lastDataRef = useRef<T | undefined>(
+    initial && initial.key === path
+      ? initial.value
+      : path && resourceCache.has(path)
+        ? (resourceCache.get(path) as T)
+        : undefined,
+  );
   const seededKey = useRef<string | undefined>(
     initial && initial.key === path ? initial.key : undefined,
   );
@@ -105,13 +134,17 @@ export function useResource<T>(path: string | null, initial?: { key: string; val
       const value = await requestJson<T>(key, { signal: ctrl.signal });
       if (!ctrl.signal.aborted && latest.current === key) {
         cacheSet(key, value);
+        lastDataRef.current = value;
         setResult({ key, value });
       }
     } catch (error) {
       if (!ctrl.signal.aborted && latest.current === key) {
         const dropCached =
           error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
-        if (dropCached) resourceCache.delete(key);
+        if (dropCached) {
+          resourceCache.delete(key);
+          lastDataRef.current = undefined;
+        }
         setResult((prev) => ({
           key,
           value:
@@ -133,16 +166,22 @@ export function useResource<T>(path: string | null, initial?: { key: string; val
     let mounted = true;
     if (path && seededKey.current === path) {
       seededKey.current = undefined;
+      if (initial?.value !== undefined) lastDataRef.current = initial.value;
       return () => {
         mounted = false;
         pending.current?.abort();
       };
     }
-    if (path)
+    if (path) {
+      if (resourceCache.has(path)) {
+        const cached = resourceCache.get(path) as T;
+        lastDataRef.current = cached;
+        setResult((prev) => (prev?.key === path && prev.value === cached ? prev : { key: path, value: cached }));
+      }
       queueMicrotask(() => {
         if (mounted) void load();
       });
-    else {
+    } else {
       setResult(undefined);
       setRefreshing(false);
     }
@@ -150,12 +189,13 @@ export function useResource<T>(path: string | null, initial?: { key: string; val
       mounted = false;
       pending.current?.abort();
     };
-  }, [load, path]);
+  }, [load, path]); // eslint-disable-line react-hooks/exhaustive-deps
   const update = useCallback((fn: (current: T) => T) => {
     const key = latest.current;
     setResult((prev) => {
       if (prev?.key === key && prev.value) {
         const next = fn(prev.value);
+        lastDataRef.current = next;
         if (key) cacheSet(key, next);
         return { ...prev, value: next };
       }
@@ -170,10 +210,16 @@ export function useResource<T>(path: string | null, initial?: { key: string; val
         : path && resourceCache.has(path)
           ? { key: path, value: resourceCache.get(path) as T }
           : undefined;
+  const fallbackValue = keepPrevious && path && !current ? lastDataRef.current : undefined;
+  if (current?.value !== undefined) {
+    lastDataRef.current = current.value;
+  }
+  const hasData = current?.value !== undefined || fallbackValue !== undefined;
   return {
-    data: current?.value,
+    data: current?.value ?? fallbackValue,
     error: current?.error,
-    loading: Boolean(path && !current),
+    loading: Boolean(path && !hasData && !current?.error),
+    switching: Boolean(keepPrevious && path && current?.key !== path && fallbackValue !== undefined),
     refreshing,
     reload: load,
     update,

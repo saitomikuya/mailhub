@@ -89,33 +89,56 @@ export function ConnectMailbox({
       }
       bodyClass={kind === "choose" ? "p-3 sm:p-3" : undefined}
     >
-      {kind === "choose" &&
-        providers.map(([key, name, desc]) => (
-          <button
-            type="button"
-            key={key}
-            className="flex w-full items-center gap-3.5 rounded-xl px-3 py-3 text-left hover:bg-slate-50 sm:py-3.5"
-            onClick={() => setKind(key)}
-          >
-            {key === "cf" || key === "import" ? (
-              <span
-                className={cn(
-                  "grid size-10 shrink-0 place-items-center rounded-xl",
-                  key === "cf" ? "bg-orange-50 text-orange-600" : "bg-slate-100 text-slate-600",
-                )}
-              >
-                {key === "cf" ? <Cloud className="size-5" /> : <FileUp className="size-5" />}
-              </span>
-            ) : (
-              <ProviderIcon provider={key} className="size-10 rounded-xl" />
-            )}
-            <span className="flex min-w-0 flex-1 flex-col gap-1">
-              <strong className="text-sm font-semibold">{name}</strong>
-              <span className="text-xs text-quiet">{desc}</span>
-            </span>
-            <ChevronRight className="size-4 text-slate-400" />
-          </button>
-        ))}
+      {kind === "choose" && (
+        <div className="space-y-3 p-1">
+          {[
+            { label: "直连自动同步", keys: ["gmail", "outlook", "imap"] as const },
+            { label: "域名与转发收信", keys: ["cf", "forward"] as const },
+            { label: "批量迁移", keys: ["import"] as const },
+          ].map((section) => (
+            <div key={section.label}>
+              <div className="px-3 pb-1 pt-1 text-[11px] font-medium text-quiet">{section.label}</div>
+              {providers
+                .filter(([key]) => (section.keys as readonly string[]).includes(key))
+                .map(([key, name, desc]) => {
+                  const needsSetup =
+                    (key === "gmail" && !data.oauthConfigured.gmail) ||
+                    (key === "outlook" && !data.oauthConfigured.outlook) ||
+                    ((key === "cf" || key === "forward") && !data.webhookConfigured);
+                  return (
+                    <button
+                      type="button"
+                      key={key}
+                      className="flex w-full items-center gap-3.5 rounded-xl px-3 py-2.5 text-left hover:bg-slate-50 sm:py-3"
+                      onClick={() => setKind(key)}
+                    >
+                      {key === "cf" || key === "import" ? (
+                        <span
+                          className={cn(
+                            "grid size-10 shrink-0 place-items-center rounded-xl",
+                            key === "cf" ? "bg-orange-50 text-orange-600" : "bg-slate-100 text-slate-600",
+                          )}
+                        >
+                          {key === "cf" ? <Cloud className="size-5" /> : <FileUp className="size-5" />}
+                        </span>
+                      ) : (
+                        <ProviderIcon provider={key} className="size-10 rounded-xl" />
+                      )}
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="flex items-center gap-2">
+                          <strong className="text-sm font-semibold">{name}</strong>
+                          {needsSetup && <span className="tag tag-warn px-1.5 py-0 text-[10px]">需先配置</span>}
+                        </span>
+                        <span className="text-xs text-quiet">{desc}</span>
+                      </span>
+                      <ChevronRight className="size-4 text-slate-400" />
+                    </button>
+                  );
+                })}
+            </div>
+          ))}
+        </div>
+      )}
       {(kind === "gmail" || kind === "outlook") && (
         <ConnectOAuth kind={kind} data={data} reauth={reauth} body />
       )}
@@ -246,12 +269,14 @@ export function NameGroup({
   group,
   setGroup,
   accounts,
+  namePlaceholder = "默认使用邮箱前缀",
 }: {
   name: string;
   setName: (s: string) => void;
   group: string;
   setGroup: (s: string) => void;
   accounts: Mailbox[];
+  namePlaceholder?: string;
 }) {
   return (
     <div className="grid gap-4 sm:grid-cols-2">
@@ -261,7 +286,7 @@ export function NameGroup({
           maxLength={80}
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="默认使用邮箱前缀"
+          placeholder={namePlaceholder}
         />
       </Field>
       <Field label="分组">
@@ -395,13 +420,18 @@ function AddressForm({
                 配置 Webhook
               </Link>
             )}
-            <NameGroup
-              name={name}
-              setName={setName}
-              group={group}
-              setGroup={setGroup}
-              accounts={data.accounts}
-            />
+            <details className="fold">
+              <summary>名称与分组（可选）</summary>
+              <div>
+                <NameGroup
+                  name={name}
+                  setName={setName}
+                  group={group}
+                  setGroup={setGroup}
+                  accounts={data.accounts}
+                />
+              </div>
+            </details>
           </>
         ) : (
           <>
@@ -689,23 +719,29 @@ function CloudflareDomainForm({
               }}
             />
           </Field>
-          <NameGroup
-            name={name}
-            setName={setName}
-            group={group}
-            setGroup={setGroup}
-            accounts={data.accounts}
-          />
-          <Field label="备注">
-            <textarea
-              rows={2}
-              className="control resize-y"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              maxLength={300}
-              placeholder="可选"
-            />
-          </Field>
+          <details className="fold">
+            <summary>名称、分组与备注（可选）</summary>
+            <div>
+              <NameGroup
+                name={name}
+                setName={setName}
+                group={group}
+                setGroup={setGroup}
+                accounts={data.accounts}
+                namePlaceholder="默认使用域名"
+              />
+              <Field label="备注">
+                <textarea
+                  rows={2}
+                  className="control resize-y"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  maxLength={300}
+                  placeholder="可选"
+                />
+              </Field>
+            </div>
+          </details>
           <Feedback error={error} />
         </fieldset>
       </form>

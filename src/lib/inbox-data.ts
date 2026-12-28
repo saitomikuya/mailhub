@@ -96,7 +96,7 @@ export async function getEmailListPage(filters: EmailFilters, page: number, page
   return {
     emails: rows.map((row) => ({
       ...row,
-      snippet: cleanSnippet(row.snippet),
+      snippet: cleanSnippet(row.snippet, row.subject),
       receivedAt: row.receivedAt.toISOString(),
       extractedData: sanitizeExtracted(row.extractedData),
     })),

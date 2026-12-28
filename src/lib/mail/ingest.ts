@@ -3,7 +3,7 @@ import { and, eq, inArray, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import { accounts, attachments, emails } from "@/db/schema";
 import { publishEvent } from "@/db/pubsub";
-import { extractEmailData } from "@/lib/extractor";
+import { extractEmailData, sanitizeStoredActionLinks } from "@/lib/extractor";
 import { makeSnippet, sanitizeEmailHtml, stripHtmlToText } from "@/lib/sanitizer";
 import { deleteEmailFiles, saveAttachment, saveRawEml } from "@/lib/storage";
 import { matchVirtualAccountByCandidates, parseRawMime } from "./mime";
@@ -140,14 +140,18 @@ export async function ingestRawEmail(input: IngestRawEmailInput): Promise<Ingest
       ? sanitizeEmailHtml(parsed.html, { cidMap, blockRemoteImages: false })
       : "";
     const textBody = parsed.text || stripHtmlToText(parsed.html);
-    const snippet = makeSnippet(textBody, parsed.html);
+    const snippet = makeSnippet(textBody, parsed.html, parsed.subject);
 
-    const extractedData = extractEmailData({
+    const rawExtracted = extractEmailData({
       fromAddress: parsed.fromAddress,
       subject: parsed.subject,
       textBody,
       htmlBody: parsed.html,
     });
+    const extractedData = {
+      ...rawExtracted,
+      actionLinks: sanitizeStoredActionLinks(rawExtracted.actionLinks),
+    };
 
     const nonInlineCount = attRows.filter((a) => !a.isInline).length;
 

@@ -52,6 +52,7 @@
   font-weight: 600;
 }
 .mail-list {
+  position: relative;
   min-width: 0;
   flex: 1;
   container: threads / inline-size;
@@ -342,6 +343,34 @@ kbd {
 }
 .code-chip:hover {
   background: #dfeaff;
+}
+.action-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 112px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  background: #f0f4ff;
+  color: #2951c9;
+  white-space: nowrap;
+}
+.amount-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 108px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: #ecf9f3;
+  color: #087352;
+  white-space: nowrap;
 }
 .row-star {
   grid-area: star;

@@ -39,13 +39,31 @@ function AccountPicker({
       s.toLowerCase().includes(q.toLowerCase().trim()),
     ),
   );
+  const allListedSelected = list.length > 0 && list.every((box) => ids.includes(box.id));
+  function toggleAllListed() {
+    if (allListedSelected) {
+      const drop = new Set(list.map((b) => b.id));
+      change(ids.filter((id) => !drop.has(id)));
+    } else {
+      change(Array.from(new Set([...ids, ...list.map((b) => b.id)])));
+    }
+  }
   return (
     <fieldset className="min-w-0">
       <legend className="mb-2 flex w-full items-center gap-2 text-[13px] font-medium text-slate-700">
         邮箱 <span className="text-xs font-normal text-quiet">已选 {ids.length}</span>
+        {list.length > 1 && (
+          <button type="button" className="link ml-auto text-xs" onClick={toggleAllListed}>
+            {allListedSelected ? "取消全选" : "全选"}
+          </button>
+        )}
         {ids.length > 0 && (
-          <button type="button" className="link ml-auto text-xs" onClick={() => change([])}>
-            清空选择
+          <button
+            type="button"
+            className={cn("link text-xs", list.length <= 1 && "ml-auto")}
+            onClick={() => change([])}
+          >
+            清空
           </button>
         )}
       </legend>
@@ -141,6 +159,24 @@ export function ShareEditor({
     !windowOptions.some(([value]) => value === draft.timeWindowMinutes),
   );
   const [customExpiry, setCustomExpiry] = useState(!!draft.expiresAt);
+  const [showRecipientFilter, setShowRecipientFilter] = useState(() =>
+    Boolean(
+      draft.recipientEmails.trim() ||
+        boxes.some(
+          (b) =>
+            draft.accountIds.includes(b.id) &&
+            b.provider &&
+            isCloudflareDomainProvider(b.provider),
+        ),
+    ),
+  );
+  const hasCfSelected = boxes.some(
+    (b) =>
+      draft.accountIds.includes(b.id) &&
+      b.provider &&
+      isCloudflareDomainProvider(b.provider),
+  );
+  const recipientFilterOpen = showRecipientFilter || hasCfSelected || Boolean(draft.recipientEmails.trim());
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -378,24 +414,35 @@ export function ShareEditor({
                       <Field label="发件地址或域名">
                         <input
                           className="control"
-                          placeholder="例如 example.com，多个用逗号分隔"
+                          placeholder="例如 example.com，逗号分隔"
                           value={draft.senders}
                           onChange={(e) => set("senders", e.target.value)}
                         />
                       </Field>
-                      <Field
-                        label="限定收件地址"
-                        hint="留空表示整个邮箱/域名；填写如 netflix@moestar.org（逗号或换行分隔）则仅分享发给这些地址的邮件。"
-                      >
-                        <textarea
-                          rows={2}
-                          className="control resize-y"
-                          placeholder="例如 netflix@moestar.org，多个用逗号或换行分隔"
-                          value={draft.recipientEmails}
-                          onChange={(e) => set("recipientEmails", e.target.value)}
-                        />
-                      </Field>
-                      <Field label="主题包含" hint="同一栏匹配任一项即可，不同栏需同时满足。">
+                      {recipientFilterOpen ? (
+                        <Field
+                          label="限定收件地址"
+                          hint="仅分享发给这些地址的邮件，留空则不限。"
+                        >
+                          <textarea
+                            rows={2}
+                            className="control resize-y"
+                            placeholder="例如 netflix@moestar.org，逗号或换行分隔"
+                            value={draft.recipientEmails}
+                            onChange={(e) => set("recipientEmails", e.target.value)}
+                          />
+                        </Field>
+                      ) : (
+                        <button
+                          type="button"
+                          className="link text-xs"
+                          onClick={() => setShowRecipientFilter(true)}
+                        >
+                          <Plus className="size-3.5" />
+                          限定特定收件地址（可选）
+                        </button>
+                      )}
+                      <Field label="主题包含">
                         <input
                           className="control"
                           placeholder="多个关键词用逗号分隔"

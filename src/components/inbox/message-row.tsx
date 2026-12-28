@@ -1,6 +1,6 @@
 "use client";
 
-import { Star, Paperclip } from "lucide-react";
+import { ExternalLink, Paperclip, Star } from "lucide-react";
 import { cn, formatDateTime } from "@/lib/utils";
 import { isCloudflareDomainProvider, resolveRecipientAddress } from "@/lib/mail/providers";
 import { CopyButton } from "../copy-button";
@@ -61,6 +61,17 @@ export function MessageRow({
   const sender = item.fromName || item.fromAddress || "未知发件人";
   const subject = item.subject || "（无主题）";
   const code = item.extractedData?.codes?.[0]?.code;
+  const actionLink = !code ? item.extractedData?.actionLinks?.[0] : undefined;
+  const receiptAmount = !code && !actionLink ? item.extractedData?.receiptSummary?.amount : undefined;
+  const actionLabel = actionLink?.label
+    ? actionLink.label.length > 8
+      ? actionLink.kind === "household"
+        ? "同户确认"
+        : actionLink.kind === "verify"
+          ? "获取代码"
+          : actionLink.label.slice(0, 7) + "…"
+      : actionLink.label
+    : "";
   const isCf = isCloudflareDomainProvider(item.accountProvider);
   const actualRecipient = isCf ? resolveRecipientAddress(item.envelopeTo, item.toAddresses) : "";
   const account = isCf
@@ -109,11 +120,20 @@ export function MessageRow({
       </button>
       <span className="mail-extras">
         {item.hasAttachments && <Paperclip aria-label="有附件" className="size-[15px] text-quiet" />}
-        {code && (
+        {code ? (
           <CopyButton value={code} label="复制验证码" size="xs" className="code-chip">
             <span className="truncate">{code}</span>
           </CopyButton>
-        )}
+        ) : actionLink ? (
+          <span className="action-chip" title={actionLink.label}>
+            <ExternalLink className="size-3 shrink-0" />
+            <span className="truncate">{actionLabel}</span>
+          </span>
+        ) : receiptAmount ? (
+          <span className="amount-chip" title={item.extractedData?.receiptSummary?.orderId || receiptAmount}>
+            <span className="truncate">{receiptAmount}</span>
+          </span>
+        ) : null}
       </span>
       <IconButton
         className={cn("row-star", item.isStarred && "star-on")}

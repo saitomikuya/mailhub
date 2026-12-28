@@ -196,7 +196,7 @@ export async function getFilteredPublicEmails(
       row.fromName,
       summary?.orderId,
       summary?.amount,
-      rule.allowRawBody ? cleanSnippet(row.snippet) : "",
+      rule.allowRawBody ? cleanSnippet(row.snippet, row.subject) : "",
     ].join(" ");
     return text.toLowerCase().includes(q);
   });
@@ -251,7 +251,7 @@ export async function getFilteredPublicEmails(
       fromAddress: row.fromAddress,
       fromName: row.fromName,
       subject: row.subject,
-      snippet: rule.allowRawBody ? cleanSnippet(row.snippet) : "",
+      snippet: rule.allowRawBody ? cleanSnippet(row.snippet, row.subject) : "",
       receivedAt: row.receivedAt.toISOString(),
       extractedData: {
         platform: extracted?.platform,

@@ -41,15 +41,22 @@ export async function POST() {
     let inserted = 0;
     const errors: Array<{ email: string; error: string }> = [];
 
-    const CONCURRENCY = 4;
+    const CONCURRENCY = 6;
+    const PER_ACCOUNT_TIMEOUT_MS = 25_000;
     let idx = 0;
     const workers = Array.from({ length: Math.min(CONCURRENCY, rows.length) }, async () => {
       while (idx < rows.length) {
         const current = idx;
         idx += 1;
         const acc = rows[current];
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
         try {
-          const res = await syncAccount(acc.id);
+          const res = await Promise.race([
+            syncAccount(acc.id),
+            new Promise<never>((_, reject) => {
+              timeoutHandle = setTimeout(() => reject(new Error("同步超时")), PER_ACCOUNT_TIMEOUT_MS);
+            }),
+          ]);
           if (res.busy || res.paused) {
             busy += 1;
             continue;
@@ -63,6 +70,8 @@ export async function POST() {
             email: acc.email,
             error: err instanceof Error ? err.message : String(err),
           });
+        } finally {
+          if (timeoutHandle) clearTimeout(timeoutHandle);
         }
       }
     });

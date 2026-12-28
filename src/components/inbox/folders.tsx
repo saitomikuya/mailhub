@@ -14,7 +14,6 @@ import {
   PauseCircle,
   Plus,
   Star,
-  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { extractDomainFromWildcard, isCloudflareDomainProvider } from "@/lib/mail/providers";
@@ -111,16 +110,6 @@ export function MailFolders({
             placeholder="查找邮箱"
           />
         )}
-        {accountId && (
-          <button
-            type="button"
-            className="mb-3 flex min-h-8 w-full items-center justify-between rounded-lg bg-white px-3 text-xs text-accent"
-            onClick={() => onMailbox("")}
-          >
-            查看所有邮箱
-            <X className="size-3.5" />
-          </button>
-        )}
         <div className="space-y-3" data-sensitive="">
           {groups.map(([group, rows]) => {
             const open = !(searching ? searchClosed : closed).has(group);
@@ -149,8 +138,15 @@ export function MailFolders({
                     const isCf = isCloudflareDomainProvider(a.provider);
                     const prefix = isCf ? extractDomainFromWildcard(a.email) : a.email.split("@")[0];
                     const name = a.displayName?.trim() || "";
-                    const singleLine = !name || name === prefix || name === a.email;
-                    const label = name || prefix;
+                    const hasCustomName = isCf
+                      ? Boolean(name && name.toLowerCase() !== prefix.toLowerCase())
+                      : Boolean(
+                          name &&
+                            name.toLowerCase() !== a.email.toLowerCase() &&
+                            name.toLowerCase() !== prefix.toLowerCase(),
+                        );
+                    const label = hasCustomName ? name : isCf ? prefix : a.email;
+                    const singleLine = !hasCustomName;
                     return (
                       <button
                         type="button"

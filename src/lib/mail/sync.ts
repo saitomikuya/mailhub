@@ -2,6 +2,7 @@ import { and, eq, ne, notInArray } from "drizzle-orm";
 import { getDb, withAccountLock } from "@/db";
 import { accounts } from "@/db/schema";
 import { decryptJson, encryptJson } from "@/lib/crypto";
+import { isTransientNetworkError } from "./backoff";
 import { syncGmailAccount } from "./gmail";
 import { syncImapAccount } from "./imap";
 import { syncOutlookAccount } from "./outlook";
@@ -123,10 +124,12 @@ async function doSyncAccount(accountId: string): Promise<SyncResult> {
     return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    const keepActiveOnFirstFlake =
+      account.status === "active" && !account.lastError && isTransientNetworkError(message);
     await db
       .update(accounts)
       .set({
-        status: "error",
+        ...(keepActiveOnFirstFlake ? {} : { status: "error" as const }),
         lastError: message.slice(0, 500),
         updatedAt: new Date(),
       })

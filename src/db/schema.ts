@@ -247,6 +247,12 @@ export const systemSettings = pgTable("system_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+export const appMeta = pgTable("app_meta", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 export type AdminUser = typeof adminUsers.$inferSelect;
 export type Account = typeof accounts.$inferSelect;
 export type Email = typeof emails.$inferSelect;

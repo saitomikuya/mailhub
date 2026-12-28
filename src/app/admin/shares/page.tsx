@@ -39,7 +39,8 @@ import {
   type SourceMail,
 } from "@/components/shares/model";
 
-const ShareEditor = dynamic(() => import("@/components/shares/editor").then((m) => m.ShareEditor), {
+const loadShareEditor = () => import("@/components/shares/editor");
+const ShareEditor = dynamic(() => loadShareEditor().then((m) => m.ShareEditor), {
   loading: () => (
     <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/20">
       <Spinner className="size-6 text-accent" />
@@ -86,6 +87,12 @@ export default function SharesPage() {
       (s) => s.toLowerCase().includes(q.trim().toLowerCase()),
     );
   });
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadShareEditor();
+    }, 200);
+    return () => clearTimeout(timer);
+  }, []);
   useEffect(() => {
     if (!ready) return;
     const origin = params.get("fromEmailId");
@@ -318,6 +325,12 @@ export default function SharesPage() {
                   rule.accountIds.length > 1
                     ? rule.accountIds.length + " 个邮箱"
                     : first?.email || "邮箱已移除";
+                const wl = rule.whitelistConfig || {};
+                const filterTags = [
+                  ...(wl.senderDomains || []).slice(0, 2),
+                  ...(wl.senderEmails || []).slice(0, 2),
+                  ...(wl.recipientEmails || []).slice(0, 2).map((r) => "收件:" + r),
+                ].slice(0, 3);
                 return (
                   <article
                     key={rule.id}
@@ -350,6 +363,18 @@ export default function SharesPage() {
                         {rule.sourceEmailId ? "单封邮件" : windowLabel(rule.timeWindowMinutes)} ·{" "}
                         {permissionLabel(rule)}
                       </p>
+                      {filterTags.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {filterTags.map((tagText) => (
+                            <span
+                              key={tagText}
+                              className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600"
+                            >
+                              {tagText}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {rule.description && (
                         <p className="hint mt-1 line-clamp-2 break-anywhere">{rule.description}</p>
                       )}

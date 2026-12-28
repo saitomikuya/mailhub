@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { ImapFlow } from "imapflow";
 import { auth as googleAuth } from "googleapis/build/src/apis/gmail";
 import { getRuntimeSettings } from "@/lib/settings";
+import { isTransientNetworkError } from "./backoff";
 import { ingestRawEmail } from "./ingest";
 import { refreshOutlookToken } from "./outlook";
 import type { EmailFlagPatch, ImapCredentials, SyncResult } from "./types";
@@ -139,14 +140,23 @@ export async function syncImapAccount(
   isCatchAll: boolean,
 ): Promise<SyncResult> {
   const { auth, updatedCreds } = await resolveImapAuth(creds);
-  const client = createImapClient(creds, auth);
+  let client = createImapClient(creds, auth);
 
   let fetched = 0;
   let inserted = 0;
   let nextCursor = cursor;
 
   try {
-    await client.connect();
+    try {
+      await client.connect();
+    } catch (connectErr) {
+      const msg = connectErr instanceof Error ? connectErr.message : String(connectErr);
+      if (!isTransientNetworkError(msg)) throw connectErr;
+      client.close();
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      client = createImapClient(creds, auth);
+      await client.connect();
+    }
     const lock = await client.getMailboxLock("INBOX");
     try {
       const mailbox = client.mailbox;

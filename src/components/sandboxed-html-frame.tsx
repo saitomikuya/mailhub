@@ -3,15 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 
-function applyRemoteImageBlock(html: string): string {
-  // Replace http(s) img src with data-blocked-src on the client when user toggles image privacy
-  return html.replace(
-    /<img\b([^>]*?)\ssrc=(["'])(https?:\/\/[^"']+)\2([^>]*)>/gi,
-    (_m, before, quote, url, after) =>
-      `<img${before} data-blocked-src=${quote}${url}${quote} alt="远程图片已隐藏"${after}>`,
-  );
-}
-
 function escapePlainText(input: string): string {
   return input
     .replace(/&/g, "&amp;")
@@ -23,14 +14,12 @@ function escapePlainText(input: string): string {
 export function SandboxedHtmlFrame({
   html,
   textFallback = "",
-  blockRemoteImages = false,
   minHeight = 420,
   expanded: _expanded = false,
   className,
 }: {
   html?: string;
   textFallback?: string;
-  blockRemoteImages?: boolean;
   minHeight?: number;
   expanded?: boolean;
   className?: string;
@@ -38,14 +27,14 @@ export function SandboxedHtmlFrame({
   const ref = useRef<HTMLIFrameElement>(null);
   const lastWidthRef = useRef<number>(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const docObserverRef = useRef<ResizeObserver | null>(null);
+  const mediaCleanupRef = useRef<(() => void) | null>(null);
   const [height, setHeight] = useState(minHeight);
 
   const srcDoc = useMemo(() => {
     const rawHtml = (html ?? "").trim();
     const processed = rawHtml
-      ? blockRemoteImages
-        ? applyRemoteImageBlock(rawHtml)
-        : rawHtml
+      ? rawHtml
       : `<pre style="white-space:pre-wrap;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;line-height:1.7;color:#1e293b;margin:0;">${escapePlainText(
           textFallback || "(无正文内容)",
         )}</pre>`;
@@ -56,7 +45,7 @@ export function SandboxedHtmlFrame({
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: ${blockRemoteImages ? "" : "https: http:"}; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https: http:; base-uri 'none'; form-action 'none'" />
   <style>
     html { padding: 0; }
     body {
@@ -84,20 +73,11 @@ export function SandboxedHtmlFrame({
       border-left: 3px solid #cbd5e1;
       color: #475569;
     }
-    img[data-blocked-src] {
-      display: inline-block;
-      padding: 4px 10px;
-      border: 1px dashed #cbd5e1;
-      border-radius: 6px;
-      font-size: 12px;
-      color: #64748b;
-      background: #f8fafc;
-    }
   </style>
 </head>
 <body>${processed}</body>
 </html>`;
-  }, [html, textFallback, blockRemoteImages]);
+  }, [html, textFallback]);
 
   const fit = useCallback(() => {
     const frame = ref.current;
@@ -118,19 +98,69 @@ export function SandboxedHtmlFrame({
       body.style.transform = `scale(${scale})`;
     }
     const h = Math.ceil(root.scrollHeight * scale) + 4;
-    setHeight(Math.max(minHeight, h));
+    const nextHeight = Math.max(minHeight, h);
+    setHeight((prev) => (Math.abs(prev - nextHeight) <= 1 ? prev : nextHeight));
   }, [minHeight]);
+
+  const attachDocObservers = useCallback(() => {
+    const doc = ref.current?.contentDocument;
+    const body = doc?.body;
+    if (!doc || !body) return;
+    docObserverRef.current?.disconnect();
+    mediaCleanupRef.current?.();
+
+    const onMediaEvent = () => {
+      fit();
+    };
+    doc.addEventListener("load", onMediaEvent, true);
+    doc.addEventListener("error", onMediaEvent, true);
+    mediaCleanupRef.current = () => {
+      doc.removeEventListener("load", onMediaEvent, true);
+      doc.removeEventListener("error", onMediaEvent, true);
+    };
+
+    if (typeof ResizeObserver !== "undefined") {
+      const obs = new ResizeObserver(() => fit());
+      obs.observe(doc.documentElement);
+      obs.observe(body);
+      docObserverRef.current = obs;
+    }
+    fit();
+  }, [fit]);
 
   const handleLoad = useCallback(() => {
     lastWidthRef.current = ref.current?.clientWidth ?? 0;
-    fit();
+    attachDocObservers();
     if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(fit, 300);
-  }, [fit]);
+    timerRef.current = setTimeout(fit, 180);
+  }, [attachDocObservers, fit]);
 
   useEffect(() => {
-    setHeight(minHeight);
-  }, [srcDoc, minHeight]);
+    // Poll briefly right after srcDoc updates so text-heavy HTML sizes immediately
+    // without waiting for slow remote images to trigger iframe onLoad.
+    let cancelled = false;
+    let rafId = 0;
+    let tries = 0;
+    const probe = () => {
+      if (cancelled) return;
+      const body = ref.current?.contentDocument?.body;
+      if (body && body.childNodes.length > 0) {
+        attachDocObservers();
+        return;
+      }
+      if (++tries < 20) {
+        rafId = requestAnimationFrame(probe);
+      }
+    };
+    rafId = requestAnimationFrame(probe);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      docObserverRef.current?.disconnect();
+      mediaCleanupRef.current?.();
+      mediaCleanupRef.current = null;
+    };
+  }, [srcDoc, attachDocObservers]);
 
   useEffect(() => {
     const frame = ref.current;

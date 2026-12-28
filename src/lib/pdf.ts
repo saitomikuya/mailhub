@@ -8,7 +8,7 @@ import { resolveRecipientAddress } from "./mail/providers";
 import { readAttachment, readCachedPdf, saveCachedPdf } from "./storage";
 import { escapeHtml, sanitizeEmailHtml } from "./sanitizer";
 
-const IDLE_CLOSE_MS = 90 * 1000;
+const IDLE_CLOSE_MS = 10 * 60 * 1000;
 
 function isPrivateIpv4(hostname: string): boolean {
   const m = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
@@ -290,7 +290,7 @@ class PdfExporter {
       const page = await context.newPage();
       await page.emulateMedia({ media: "screen" });
       await page.setContent(html, { waitUntil: "domcontentloaded", timeout: 10_000 });
-      await page.waitForLoadState("load", { timeout: 4_500 }).catch(() => undefined);
+      await page.waitForLoadState("load", { timeout: 1_800 }).catch(() => undefined);
       const pdf = await page.pdf({
         format: "A4",
         printBackground: true,

@@ -32,18 +32,34 @@ import type { Mailbox, Mailboxes } from "@/components/inbox/model";
 import { useSync } from "@/components/inbox/use-sync";
 import { ProviderIcon } from "@/components/brand";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Empty, Feedback, IconButton, Menu, SearchField, SkeletonRows } from "@/components/ui";
+import { Empty, Feedback, IconButton, Menu, SearchField, SkeletonRows, Spinner } from "@/components/ui";
 import { useToast } from "@/components/toast";
 
-const ConnectMailbox = dynamic(() =>
-  import("@/components/accounts/connect").then((m) => m.ConnectMailbox),
+const loadConnect = () => import("@/components/accounts/connect");
+const loadImport = () => import("@/components/accounts/import");
+const loadManage = () => import("@/components/accounts/manage");
+
+const modalFallback = () => (
+  <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/20">
+    <Spinner className="size-6 text-accent" />
+  </div>
 );
-const BatchImport = dynamic(() => import("@/components/accounts/import").then((m) => m.BatchImport));
-const AccountEdit = dynamic(() => import("@/components/accounts/manage").then((m) => m.AccountEdit));
-const ProblemDetails = dynamic(() =>
-  import("@/components/accounts/manage").then((m) => m.ProblemDetails),
-);
-const RenewImap = dynamic(() => import("@/components/accounts/manage").then((m) => m.RenewImap));
+
+const ConnectMailbox = dynamic(() => loadConnect().then((m) => m.ConnectMailbox), {
+  loading: modalFallback,
+});
+const BatchImport = dynamic(() => loadImport().then((m) => m.BatchImport), {
+  loading: modalFallback,
+});
+const AccountEdit = dynamic(() => loadManage().then((m) => m.AccountEdit), {
+  loading: modalFallback,
+});
+const ProblemDetails = dynamic(() => loadManage().then((m) => m.ProblemDetails), {
+  loading: modalFallback,
+});
+const RenewImap = dynamic(() => loadManage().then((m) => m.RenewImap), {
+  loading: modalFallback,
+});
 
 type Task = { kind: "edit" | "renew" | "details" | "delete" | "pause" | "retry"; box: Mailbox };
 function hasProblem(a: Mailbox) {
@@ -125,6 +141,14 @@ export default function AccountsPage() {
     window.history.replaceState({}, "", "/admin/accounts");
   }, [params, toast]);
   useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadConnect();
+      void loadManage();
+      void loadImport();
+    }, 200);
+    return () => clearTimeout(timer);
+  }, []);
+  useEffect(() => {
     const update = () => {
       if (!document.hidden) void reload();
     };
@@ -171,21 +195,28 @@ export default function AccountsPage() {
   }
   const current = task?.box;
   const currentIsCf = !!current && isCloudflareDomainProvider(current.provider);
+  const impactNotes = current
+    ? [
+        current.totalCount > 0
+          ? `将永久删除 MailHub 中该${currentIsCf ? "域名" : "邮箱"}下的 ${current.totalCount} 封邮件及附件。`
+          : `将从 MailHub 移除该${currentIsCf ? "域名" : "邮箱"}配置。`,
+        current.shareRuleNames && current.shareRuleNames.length > 0
+          ? `关联的 ${current.shareRuleNames.length} 个公开分享将受影响：${current.shareRuleNames.join("、")}。`
+          : "",
+        currentIsCf ? "不影响 Cloudflare 侧路由配置。" : "原邮箱中的邮件会保留。",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "";
   const dialog =
     task &&
     current &&
     (task.kind === "delete"
-      ? currentIsCf
-        ? {
-            title: "移除 Cloudflare 域名？",
-            label: "确认移除",
-            text: "将永久删除 MailHub 中该域名下的所有邮件、附件与配置，关联分享将不再显示这些邮件。不影响 Cloudflare 侧配置。",
-          }
-        : {
-            title: "移除邮箱？",
-            label: "确认移除",
-            text: "将永久删除 MailHub 中该邮箱的邮件、附件与配置，关联分享将不再显示这些邮件。原邮箱中的邮件会保留。",
-          }
+      ? {
+          title: currentIsCf ? "移除 Cloudflare 域名？" : "移除邮箱？",
+          label: "确认移除",
+          text: impactNotes,
+        }
       : task.kind === "pause"
         ? currentIsCf
           ? {
@@ -377,14 +408,7 @@ export default function AccountsPage() {
                           <span className="min-w-0">
                             <span className="flex items-center gap-1.5">
                               <strong className="min-w-0 truncate text-[15px] font-semibold group-hover:text-accent">
-                                {hasLabel ? (
-                                  titleText
-                                ) : (
-                                  <>
-                                    <span className="hidden sm:inline">{box.email}</span>
-                                    <span className="sm:hidden">{box.email.split("@")[0]}</span>
-                                  </>
-                                )}
+                                {hasLabel ? titleText : box.email}
                               </strong>
                               {cfDomain && (
                                 <span className="tag shrink-0 bg-orange-50 px-1.5 py-0.5 text-orange-700 max-sm:!hidden">
@@ -396,15 +420,22 @@ export default function AccountsPage() {
                                   总收集
                                 </span>
                               )}
-                            </span>
-                            <span
-                              className={cn(
-                                "mt-1 block truncate text-[13px] text-quiet",
-                                !hasLabel && "sm:hidden",
+                              {box.shareRuleNames && box.shareRuleNames.length > 0 && (
+                                <Link
+                                  href="/admin/shares"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={"关联分享：" + box.shareRuleNames.join("、")}
+                                  className="tag shrink-0 bg-[#eef3ff] px-1.5 py-0.5 text-[#2951c9] hover:bg-[#e1ebff] max-sm:!hidden"
+                                >
+                                  关联 {box.shareRuleNames.length} 个分享
+                                </Link>
                               )}
-                            >
-                              {hasLabel ? box.email : box.email.slice(box.email.indexOf("@"))}
                             </span>
+                            {hasLabel && (
+                              <span className="mt-1 block truncate text-[13px] text-quiet">
+                                {box.email}
+                              </span>
+                            )}
                             {box.notes && (
                               <span title={box.notes} className="mt-1 block truncate text-xs text-quiet">
                                 {box.notes}

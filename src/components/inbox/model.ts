@@ -17,6 +17,7 @@ export interface Mailbox {
   syncIntervalSec: number;
   lastSyncAt: string | null;
   lastError: string | null;
+  shareRuleNames?: string[];
 }
 export interface Mailboxes {
   accounts: Mailbox[];

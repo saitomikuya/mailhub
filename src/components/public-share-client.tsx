@@ -298,8 +298,28 @@ export function PublicShareClient({
         )}
         {!emails.length ? (
           <div className="panel">
-            <Empty title={rule.single ? "这封邮件已不可用" : "暂无可查看的邮件"}>
-              {!rule.single && <p className="hint">收到符合条件的邮件后会自动显示。</p>}
+            <Empty
+              title={
+                rule.single
+                  ? "这封邮件已不可用"
+                  : otp
+                    ? "正在实时等待验证码"
+                    : "正在实时等待新邮件"
+              }
+              icon={
+                rule.single ? undefined : (
+                  <span className="relative flex size-6 items-center justify-center">
+                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400/50" />
+                    <span className="relative inline-flex size-3 rounded-full bg-emerald-500" />
+                  </span>
+                )
+              }
+            >
+              {!rule.single && (
+                <p className="hint max-w-sm leading-6">
+                  收到符合条件的邮件后会自动显示在页面上，无需反复刷新。
+                </p>
+              )}
             </Empty>
           </div>
         ) : otp ? (

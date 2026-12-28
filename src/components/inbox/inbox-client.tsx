@@ -37,7 +37,7 @@ import type {
   MessagePage,
   FilterMode,
 } from "@/components/inbox/model";
-import { messageOf, requestJson, sendJson, useDebouncedText, useResource } from "@/lib/client";
+import { messageOf, prefetchResource, requestJson, sendJson, useDebouncedText, useResource } from "@/lib/client";
 import { isCloudflareDomainProvider, isSyncableProvider } from "@/lib/mail/providers";
 import { cn } from "@/lib/utils";
 import type { EmailFilters } from "@/lib/email-filters";
@@ -93,12 +93,11 @@ export function AdminInboxClient({
   const [expanded, setExpanded] = useState(false);
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
-  const [pending, setPending] = useState(new Set<string>());
-  const pendingRef = useRef(new Set<string>());
   const searchEl = useRef<HTMLInputElement>(null);
   const listEl = useRef<HTMLDivElement>(null);
   const detailCacheRef = useRef<Map<string, FullMessage>>(new Map());
   const prefetchRef = useRef<Map<string, Promise<FullMessage | undefined>>>(new Map());
+  const inflightFlagRef = useRef(new Set<string>());
   const cacheSeededRef = useRef(false);
 
   if (!cacheSeededRef.current && initialDetail) {
@@ -162,6 +161,7 @@ export function AdminInboxClient({
   const list = useResource<MessagePage>(
     listPath,
     initialList && initialListKey ? { key: "/api/emails?" + initialListKey, value: initialList } : undefined,
+    { keepPrevious: true },
   );
   const detail = useResource<{ email: FullMessage }>(
     detailPath,
@@ -181,6 +181,22 @@ export function AdminInboxClient({
   const total = list.data?.total || 0;
   const count = list.data?.unread || 0;
   const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const emptyMailbox =
+    !list.loading &&
+    !list.switching &&
+    !list.error &&
+    total === 0 &&
+    !query &&
+    !recipientQuery &&
+    mode === "all" &&
+    Boolean(activeBox);
+
+  useEffect(() => {
+    if (!list.data || list.switching || page >= maxPage) return;
+    const nextQs = new URLSearchParams(qs);
+    nextQs.set("page", String(page + 1));
+    prefetchResource<MessagePage>("/api/emails?" + nextQs.toString());
+  }, [list.data, list.switching, page, maxPage, listKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const inError =
     activeBox?.status === "error"
       ? activeBox
@@ -251,39 +267,45 @@ export function AdminInboxClient({
   const allChecked = items.length > 0 && selected.length === items.length;
 
   const change = useCallback(
-    async (mail: string, patch: FlagPatch) => {
-      if (pendingRef.current.has(mail)) return;
-      pendingRef.current.add(mail);
-      setPending(new Set(pendingRef.current));
-      try {
-        await sendJson("/api/emails/" + mail, patch, "PATCH");
-        const listItem = list.data?.emails.find((m) => m.id === mail);
-        const cachedItem = detailCacheRef.current.get(mail);
-        const prevIsRead = listItem?.isRead ?? cachedItem?.isRead;
-        const targetAccountId = listItem?.accountId ?? cachedItem?.accountId;
+    async (mailId: string, patch: FlagPatch) => {
+      if (inflightFlagRef.current.has(mailId)) return;
+      const listItem = list.data?.emails.find((m) => m.id === mailId);
+      const cachedItem = detailCacheRef.current.get(mailId);
+      const beforeIsRead = listItem?.isRead ?? cachedItem?.isRead;
+      const beforeIsStarred = listItem?.isStarred ?? cachedItem?.isStarred;
+      const targetAccountId = listItem?.accountId ?? cachedItem?.accountId;
+      const rollbackPatch: FlagPatch = {};
+      if (patch.isRead !== undefined && beforeIsRead !== undefined) rollbackPatch.isRead = beforeIsRead;
+      if (patch.isStarred !== undefined && beforeIsStarred !== undefined) {
+        rollbackPatch.isStarred = beforeIsStarred;
+      }
+
+      const applyLocal = (nextPatch: FlagPatch, prevReadVal: boolean | undefined) => {
         const diff =
-          patch.isRead === undefined || prevIsRead === undefined || patch.isRead === prevIsRead
+          nextPatch.isRead === undefined || prevReadVal === undefined || nextPatch.isRead === prevReadVal
             ? 0
-            : patch.isRead
+            : nextPatch.isRead
               ? -1
               : 1;
-
-        if (cachedItem) {
-          detailCacheRef.current.set(mail, { ...cachedItem, ...patch });
-        }
+        const cached = detailCacheRef.current.get(mailId);
+        if (cached) detailCacheRef.current.set(mailId, { ...cached, ...nextPatch });
         list.update((prev) => {
-          const before = prev.emails.find((m) => m.id === mail);
+          const before = prev.emails.find((m) => m.id === mailId);
           if (!before) return prev;
           const rowDiff =
-            patch.isRead === undefined || patch.isRead === before.isRead ? 0 : patch.isRead ? -1 : 1;
+            nextPatch.isRead === undefined || nextPatch.isRead === before.isRead
+              ? 0
+              : nextPatch.isRead
+                ? -1
+                : 1;
           return {
             ...prev,
             unread: Math.max(0, prev.unread + rowDiff),
-            emails: prev.emails.map((m) => (m.id === mail ? { ...m, ...patch } : m)),
+            emails: prev.emails.map((m) => (m.id === mailId ? { ...m, ...nextPatch } : m)),
           };
         });
         detail.update((prev) =>
-          prev.email.id === mail ? { email: { ...prev.email, ...patch } } : prev,
+          prev.email.id === mailId ? { email: { ...prev.email, ...nextPatch } } : prev,
         );
         if (diff !== 0 && targetAccountId) {
           accounts.update((prev) => ({
@@ -291,29 +313,54 @@ export function AdminInboxClient({
               a.id === targetAccountId ? { ...a, unreadCount: Math.max(0, a.unreadCount + diff) } : a,
             ),
           }));
-        } else if (patch.isRead !== undefined && !targetAccountId) {
+        }
+      };
+
+      // Optimistic update for instant 0ms feedback.
+      applyLocal(patch, beforeIsRead);
+      inflightFlagRef.current.add(mailId);
+      try {
+        await sendJson("/api/emails/" + mailId, patch, "PATCH");
+        if (patch.isRead !== undefined && !targetAccountId) {
           void accounts.reload();
         }
-        // Most changes do not affect membership or sort order. Avoid redownloading
-        // a page of summaries when starring or opening a message.
         if (
           (patch.isRead !== undefined && mode === "unreadOnly") ||
           (patch.isStarred !== undefined && mode === "starredOnly") ||
           list.refreshing
-        )
+        ) {
           void list.reload();
+        }
       } catch (e) {
+        if (Object.keys(rollbackPatch).length > 0) {
+          applyLocal(rollbackPatch, patch.isRead ?? beforeIsRead);
+        } else {
+          void reload();
+        }
         toast.error(messageOf(e));
       } finally {
-        pendingRef.current.delete(mail);
-        setPending(new Set(pendingRef.current));
+        inflightFlagRef.current.delete(mailId);
       }
     },
-    [accounts.reload, accounts.update, detail.update, list.data?.emails, list.reload, list.update, list.refreshing, mode, toast],
+    [
+      accounts.reload,
+      accounts.update,
+      detail.update,
+      list.data?.emails,
+      list.reload,
+      list.update,
+      list.refreshing,
+      mode,
+      reload,
+      toast,
+    ],
   );
   const autoRead = useRef("");
   const mail = detail.data?.email ?? cachedDetail;
   const preview = items.find((m) => m.id === id);
+  const currentIdx = id ? items.findIndex((m) => m.id === id) : -1;
+  const prevItem = currentIdx > 0 ? items[currentIdx - 1] : undefined;
+  const nextItem = currentIdx >= 0 && currentIdx < items.length - 1 ? items[currentIdx + 1] : undefined;
   useEffect(() => {
     if (!id) autoRead.current = "";
     if (mail?.id === id && autoRead.current !== id) {
@@ -324,6 +371,56 @@ export function AdminInboxClient({
 
   async function bulk(action: BulkAction, ids = selected, scope?: EmailFilters, expected?: number) {
     if (bulkBusy) return;
+    const isOptimisticFlag =
+      action === "markRead" || action === "markUnread" || action === "star" || action === "unstar";
+    const snapshotList = list.data;
+    const snapshotAccounts = accounts.data;
+    const targetIds = new Set(ids);
+
+    if (isOptimisticFlag && ids.length > 0) {
+      const optPatch: FlagPatch =
+        action === "markRead"
+          ? { isRead: true }
+          : action === "markUnread"
+            ? { isRead: false }
+            : action === "star"
+              ? { isStarred: true }
+              : { isStarred: false };
+      const deltas = new Map<string, number>();
+      let totalDiff = 0;
+      if (optPatch.isRead !== undefined) {
+        for (const m of list.data?.emails ?? []) {
+          if (!targetIds.has(m.id) || m.isRead === optPatch.isRead) continue;
+          const d = optPatch.isRead ? -1 : 1;
+          totalDiff += d;
+          deltas.set(m.accountId, (deltas.get(m.accountId) ?? 0) + d);
+        }
+      }
+      list.update((prev) => ({
+        ...prev,
+        unread: Math.max(0, prev.unread + totalDiff),
+        emails: prev.emails.map((m) => (targetIds.has(m.id) ? { ...m, ...optPatch } : m)),
+      }));
+      if (deltas.size > 0) {
+        accounts.update((prev) => ({
+          accounts: prev.accounts.map((a) => {
+            const d = deltas.get(a.id);
+            return d ? { ...a, unreadCount: Math.max(0, a.unreadCount + d) } : a;
+          }),
+        }));
+      }
+      for (const mid of ids) {
+        const c = detailCacheRef.current.get(mid);
+        if (c) detailCacheRef.current.set(mid, { ...c, ...optPatch });
+      }
+      if (id && targetIds.has(id)) {
+        detail.update((prev) =>
+          targetIds.has(prev.email.id) ? { email: { ...prev.email, ...optPatch } } : prev,
+        );
+      }
+      setSelected([]);
+    }
+
     setBulkBusy(true);
     try {
       const res = await sendJson<{ affected: number }>(
@@ -346,6 +443,8 @@ export function AdminInboxClient({
       );
       setSelected([]);
     } catch (e) {
+      if (isOptimisticFlag && snapshotList) list.update(() => snapshotList);
+      if (isOptimisticFlag && snapshotAccounts) accounts.update(() => snapshotAccounts);
       toast.error(messageOf(e));
     } finally {
       setBulkBusy(false);
@@ -479,6 +578,9 @@ export function AdminInboxClient({
         </Modal>
       )}
       <section className="mail-list" aria-label="邮件列表">
+        {(list.switching || (list.refreshing && !list.loading)) && (
+          <span className="list-progress" aria-hidden />
+        )}
         <div className="mail-list-inner">
           <div className="list-head">
             <div className="list-heading">
@@ -557,7 +659,7 @@ export function AdminInboxClient({
               </button>
             ))}
           </div>
-          {isCfDomain && (
+          {isCfDomain && !emptyMailbox && (
             <div className="flex flex-wrap items-center gap-2 border-b border-line bg-[#f8faff] px-[var(--gutter)] py-2 text-xs">
               <div className="relative flex min-w-[200px] flex-1 items-center sm:max-w-[280px]">
                 <input
@@ -644,98 +746,140 @@ export function AdminInboxClient({
               </IconButton>
             </div>
           )}
-          <div className="list-actions">
-            <label className="list-select" title={allChecked ? "取消全选" : "选择本页"}>
-              <input
-                type="checkbox"
-                aria-label="选择本页"
-                checked={allChecked}
-                ref={(node) => {
-                  if (node) node.indeterminate = !!selected.length && !allChecked;
-                }}
-                onChange={(e) => setSelected(e.target.checked ? items.map((m) => m.id) : [])}
-                disabled={!items.length || bulkBusy}
-              />
-              <span>{selected.length ? "已选 " + selected.length : "选择本页"}</span>
-            </label>
-            {selected.length > 0 ? (
-              <div className="flex items-center gap-0.5">
-                <IconButton label="标为已读" onClick={() => void bulk("markRead")} disabled={bulkBusy}>
-                  <MailOpen />
-                </IconButton>
-                <IconButton label="标为未读" onClick={() => void bulk("markUnread")} disabled={bulkBusy}>
-                  <Mail />
-                </IconButton>
-                <IconButton label="添加星标" onClick={() => void bulk("star")} disabled={bulkBusy}>
-                  <Star />
-                </IconButton>
-                <IconButton label="取消星标" onClick={() => void bulk("unstar")} disabled={bulkBusy}>
-                  <StarOff />
-                </IconButton>
-                <IconButton
-                  label="删除所选邮件"
-                  onClick={() => remove(selected)}
-                  disabled={bulkBusy}
-                  className="text-red-600"
-                >
-                  <Trash2 />
-                </IconButton>
-                <IconButton label="取消选择" onClick={() => setSelected([])}>
-                  <X />
-                </IconButton>
-              </div>
-            ) : (
-              <>
-                <Menu label="列表操作" align="left">
-                  <button disabled={!count || !!list.error || query !== search.trim()} onClick={markAll}>
-                    <CheckCheck />
-                    全部标为已读
-                  </button>
-                  <button onClick={() => setShowKeys(true)}>
-                    <Keyboard />
-                    键盘快捷键
-                  </button>
-                </Menu>
-                <div className="pager">
-                  {list.refreshing && !list.loading && <Spinner className="size-3.5 text-accent" />}
-                  <span>
-                    {total
-                      ? `${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} / ${total}`
-                      : ""}
-                  </span>
-                  <IconButton
-                    label="上一页"
-                    disabled={page <= 1 || list.loading}
-                    onClick={() => {
-                      if (id) setView(accountId, "");
-                      setPage(page - 1);
-                    }}
-                  >
-                    <ChevronLeft />
+          {!emptyMailbox && (
+            <div className="list-actions">
+              <label className="list-select" title={allChecked ? "取消全选" : "选择本页"}>
+                <input
+                  type="checkbox"
+                  aria-label="选择本页"
+                  checked={allChecked}
+                  ref={(node) => {
+                    if (node) node.indeterminate = !!selected.length && !allChecked;
+                  }}
+                  onChange={(e) => setSelected(e.target.checked ? items.map((m) => m.id) : [])}
+                  disabled={!items.length || bulkBusy}
+                />
+                <span>{selected.length ? "已选 " + selected.length : "选择本页"}</span>
+              </label>
+              {selected.length > 0 ? (
+                <div className="flex items-center gap-0.5">
+                  <IconButton label="标为已读" onClick={() => void bulk("markRead")} disabled={bulkBusy}>
+                    <MailOpen />
+                  </IconButton>
+                  <IconButton label="标为未读" onClick={() => void bulk("markUnread")} disabled={bulkBusy}>
+                    <Mail />
+                  </IconButton>
+                  <IconButton label="添加星标" onClick={() => void bulk("star")} disabled={bulkBusy}>
+                    <Star />
+                  </IconButton>
+                  <IconButton label="取消星标" onClick={() => void bulk("unstar")} disabled={bulkBusy}>
+                    <StarOff />
                   </IconButton>
                   <IconButton
-                    label="下一页"
-                    disabled={page >= maxPage || list.loading}
-                    onClick={() => {
-                      if (id) setView(accountId, "");
-                      setPage(page + 1);
-                    }}
+                    label="删除所选邮件"
+                    onClick={() => remove(selected)}
+                    disabled={bulkBusy}
+                    className="text-red-600"
                   >
-                    <ChevronRight />
+                    <Trash2 />
+                  </IconButton>
+                  <IconButton label="取消选择" onClick={() => setSelected([])}>
+                    <X />
                   </IconButton>
                 </div>
-              </>
-            )}
-          </div>
+              ) : (
+                <>
+                  {count > 0 && !list.error && query === search.trim() && (
+                    <button
+                      type="button"
+                      className="btn btn-plain btn-sm px-2 text-quiet hover:text-accent"
+                      onClick={markAll}
+                    >
+                      <CheckCheck />
+                      <span>全部已读</span>
+                    </button>
+                  )}
+                  <Menu label="列表操作" align="left">
+                    <button disabled={!count || !!list.error || query !== search.trim()} onClick={markAll}>
+                      <CheckCheck />
+                      全部标为已读
+                    </button>
+                    <button onClick={() => setShowKeys(true)}>
+                      <Keyboard />
+                      键盘快捷键
+                    </button>
+                  </Menu>
+                  <div className="pager">
+                    {list.refreshing && !list.loading && <Spinner className="size-3.5 text-accent" />}
+                    <span>
+                      {total
+                        ? `${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} / ${total}`
+                        : ""}
+                    </span>
+                    <IconButton
+                      label="上一页"
+                      disabled={page <= 1 || list.loading}
+                      onClick={() => {
+                        if (id) setView(accountId, "");
+                        setPage(page - 1);
+                      }}
+                    >
+                      <ChevronLeft />
+                    </IconButton>
+                    <IconButton
+                      label="下一页"
+                      disabled={page >= maxPage || list.loading}
+                      onClick={() => {
+                        if (id) setView(accountId, "");
+                        setPage(page + 1);
+                      }}
+                    >
+                      <ChevronRight />
+                    </IconButton>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           {list.error && <Feedback className="mx-4 my-2" error={list.error} retry={list.reload} />}
-          <div className="mail-items custom-scrollbar" ref={listEl} aria-busy={list.loading}>
+          <div
+            className={cn(
+              "mail-items custom-scrollbar transition-opacity duration-150",
+              list.switching && "opacity-60",
+            )}
+            ref={listEl}
+            aria-busy={list.loading || list.switching}
+          >
             {list.loading ? (
               <SkeletonRows rows={8} avatar className="[&>div]:px-[var(--gutter)]" />
             ) : !items.length && !list.error ? (
-              <Empty title={query || mode !== "all" ? "没有匹配的邮件" : "暂无邮件"}>
-                {(query || mode !== "all" || accountId) && (
+              <Empty
+                title={
+                  query || recipientQuery || mode !== "all"
+                    ? "没有匹配的邮件"
+                    : isCfDomain
+                      ? "等待接收邮件"
+                      : "暂无邮件"
+                }
+              >
+                {emptyMailbox && isCfDomain && (
+                  <p className="max-w-sm text-[13px] leading-6 text-quiet">
+                    发往 <code>{activeBox?.email}</code> 的邮件到达后会自动显示在这里。
+                  </p>
+                )}
+                {emptyMailbox && !isCfDomain && canSync && (
+                  <button
+                    className="btn btn-primary mt-1"
+                    disabled={!!syncing}
+                    onClick={() => void sync(accountId || undefined)}
+                  >
+                    <RefreshCw className={cn(!!syncing && "animate-spin")} />
+                    立即同步
+                  </button>
+                )}
+                {(query || recipientQuery || mode !== "all" || accountId) && (
                   <button className="link" onClick={resetAll}>
-                    清除筛选
+                    {emptyMailbox ? "查看全部邮箱" : "清除筛选"}
                   </button>
                 )}
               </Empty>
@@ -747,7 +891,7 @@ export function AdminInboxClient({
                   active={id === item.id}
                   checked={selected.includes(item.id)}
                   selecting={!!selected.length}
-                  disabled={pending.has(item.id) || bulkBusy}
+                  disabled={bulkBusy}
                   onSelect={() =>
                     setSelected((prev) =>
                       prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id],
@@ -764,7 +908,6 @@ export function AdminInboxClient({
       </section>
       {id && (
         <MessageReader
-          key={id}
           email={mail}
           preview={preview}
           error={detail.error}
@@ -772,9 +915,11 @@ export function AdminInboxClient({
           close={close}
           expanded={expanded}
           setExpanded={setExpanded}
-          busy={pending.has(id) || bulkBusy}
+          busy={bulkBusy}
           change={(patch) => void change(id, patch)}
           remove={() => remove([id])}
+          onPrev={prevItem ? () => open(prevItem.id) : undefined}
+          onNext={nextItem ? () => open(nextItem.id) : undefined}
         />
       )}
       {showKeys && (

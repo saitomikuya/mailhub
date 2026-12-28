@@ -351,19 +351,35 @@ export function stripHtmlToText(html: string): string {
     .trim();
 }
 
-export function cleanSnippet(input: string): string {
+export function cleanSnippet(input: string, subject?: string): string {
   if (!input) return "";
-  return input
+  let cleaned = input
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<!\[[^\]]*\](?:-->|>)/g, " ")
     .replace(/<!--|-->/g, " ")
+    .replace(/\[\s*(?:image|cid|图片)\s*:[^\]]*\]/gi, " ")
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\u034F\uFEFF\u00AD]+/g, "")
     .replace(/<https?:\/\/[^>\s]+>/gi, " ")
     .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/[—–\-=_*~#]{4,}/g, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 200);
+    .trim();
+
+  const trimmedSubject = subject?.trim();
+  if (trimmedSubject && cleaned.length > trimmedSubject.length) {
+    const lowerClean = cleaned.toLowerCase();
+    const lowerSubj = trimmedSubject.toLowerCase();
+    if (lowerClean.startsWith(lowerSubj)) {
+      const rest = cleaned.slice(trimmedSubject.length).replace(/^[\s:：\-—–·|、,，]+/, "").trim();
+      if (rest.length >= 6) {
+        cleaned = rest;
+      }
+    }
+  }
+
+  return cleaned.slice(0, 200);
 }
 
-export function makeSnippet(text: string, html: string): string {
-  return cleanSnippet(text.trim() || stripHtmlToText(html));
+export function makeSnippet(text: string, html: string, subject?: string): string {
+  return cleanSnippet(text.trim() || stripHtmlToText(html), subject);
 }

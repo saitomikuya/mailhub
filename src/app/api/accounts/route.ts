@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { asc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import { accounts, emails, emailFlagJobs } from "@/db/schema";
+import { accounts, emails, emailFlagJobs, shareRules } from "@/db/schema";
 import { publishEvent } from "@/db/pubsub";
 import { requireAdmin } from "@/lib/auth";
 import { encryptJson } from "@/lib/crypto";
@@ -80,7 +80,7 @@ export async function GET(request: Request) {
         .orderBy(asc(accounts.groupName), asc(accounts.email));
       return NextResponse.json({ accounts: list });
     }
-    const [rows, unreadStats, jobStats, runtimeSettings] = await Promise.all([
+    const [rows, unreadStats, jobStats, shareStats, runtimeSettings] = await Promise.all([
       db
         .select({
           id: accounts.id,
@@ -117,11 +117,24 @@ export async function GET(request: Request) {
         .from(emailFlagJobs)
         .innerJoin(emails, eq(emails.id, emailFlagJobs.emailId))
         .groupBy(emails.accountId),
+      db
+        .select({
+          name: shareRules.name,
+          accountIds: shareRules.accountIds,
+        })
+        .from(shareRules),
       getRuntimeSettings(),
     ]);
     const jobMap = new Map(jobStats.map((s) => [s.accountId, s]));
-
     const statsMap = new Map(unreadStats.map((s) => [s.accountId, s]));
+    const shareNameMap = new Map<string, string[]>();
+    for (const rule of shareStats) {
+      for (const accId of rule.accountIds ?? []) {
+        const list = shareNameMap.get(accId) ?? [];
+        list.push(rule.name);
+        shareNameMap.set(accId, list);
+      }
+    }
 
     const enriched = rows.map((r) => ({
       ...r,
@@ -129,6 +142,7 @@ export async function GET(request: Request) {
       failedChanges: jobMap.get(r.id)?.failed ?? 0,
       unreadCount: statsMap.get(r.id)?.unreadCount ?? 0,
       totalCount: statsMap.get(r.id)?.totalCount ?? 0,
+      shareRuleNames: shareNameMap.get(r.id) ?? [],
     }));
 
     const effectiveBaseUrl = (runtimeSettings.appBaseUrl || getAppBaseUrl(request)).replace(/\/+$/, "");

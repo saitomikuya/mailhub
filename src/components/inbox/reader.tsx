@@ -1,10 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Download,
   ExternalLink,
@@ -39,6 +41,8 @@ export function MessageReader({
   busy,
   change,
   remove,
+  onPrev,
+  onNext,
 }: {
   email?: FullMessage;
   preview?: Message;
@@ -50,11 +54,18 @@ export function MessageReader({
   busy: boolean;
   change: (patch: FlagPatch) => void;
   remove: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
 }) {
   const toast = useToast();
   const [meta, setMeta] = useState(false);
   const [text, setText] = useState(false);
   const view = email ?? preview;
+  const viewId = view?.id;
+  useEffect(() => {
+    setMeta(false);
+    setText(false);
+  }, [viewId]);
   const data = view?.extractedData;
   const summary = data?.receiptSummary;
   const isCf = view ? isCloudflareDomainProvider(view.accountProvider) : false;
@@ -97,6 +108,16 @@ export function MessageReader({
               <Trash2 />
             </IconButton>
             <div className="flex-1" />
+            {(onPrev || onNext) && (
+              <div className="mr-0.5 flex items-center">
+                <IconButton label="上一封" disabled={!onPrev} onClick={onPrev}>
+                  <ChevronLeft />
+                </IconButton>
+                <IconButton label="下一封" disabled={!onNext} onClick={onNext}>
+                  <ChevronRight />
+                </IconButton>
+              </div>
+            )}
             <Link className="btn btn-sm gap-1.5" href={"/admin/shares?fromEmailId=" + view.id}>
               <Share2 />
               分享

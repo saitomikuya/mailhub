@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getPool, closeDb } from "./index";
+import { ensureDerivedEmailDataFresh } from "./refresh-derived";
 
 export async function runMigrations(): Promise<void> {
   const pool = getPool();
@@ -36,6 +37,17 @@ export async function runMigrations(): Promise<void> {
     client.release();
   }
   console.log("[migrate] database schema ensured successfully");
+  // Backfill derived snippet / sanitized extractedData once per version under an advisory lock.
+  const backfillClient = await pool.connect();
+  try {
+    await backfillClient.query("SELECT pg_advisory_lock(hashtext('mailhub-derived-refresh'))");
+    await ensureDerivedEmailDataFresh();
+  } finally {
+    await backfillClient
+      .query("SELECT pg_advisory_unlock(hashtext('mailhub-derived-refresh'))")
+      .catch(() => undefined);
+    backfillClient.release();
+  }
 }
 
 if (typeof require !== "undefined" && require.main === module) {

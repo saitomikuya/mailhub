@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Eye, RefreshCw, ShieldCheck } from "lucide-react";
 import { cn, formatDateTime } from "@/lib/utils";
 import { messageOf, sendJson } from "@/lib/client";
@@ -10,11 +10,15 @@ import type { Candidate, PreviewResult } from "./model";
 export function usePreview(key: string | null) {
   const [result, setResult] = useState<{ key: string; data?: PreviewResult; error?: string }>();
   const [nonce, setNonce] = useState(0);
+  const firstRunRef = useRef(true);
   useEffect(() => {
     if (!key) {
       setResult(undefined);
+      firstRunRef.current = true;
       return;
     }
+    const delay = firstRunRef.current ? 0 : 250;
+    firstRunRef.current = false;
     const controller = new AbortController();
     const { signal } = controller;
     const timer = setTimeout(async () => {
@@ -24,7 +28,7 @@ export function usePreview(key: string | null) {
       } catch (e) {
         if (!signal.aborted) setResult({ key, error: messageOf(e) });
       }
-    }, 300);
+    }, delay);
     return () => {
       controller.abort();
       clearTimeout(timer);

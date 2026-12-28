@@ -12,9 +12,18 @@ const AUTH_ERROR_BACKOFF_MS = 15 * 60_000;
 const PERMANENT_AUTH_ERROR_RE =
   /insufficient permission|权限不足|invalid_grant|unauthorized_client|aadsts|token.*过期|已失效/i;
 
+const TRANSIENT_NETWORK_ERROR_RE =
+  /Failed to establish connection|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|socket hang up|Greeting never received|connection timed out|network timeout/i;
+
 export function isPermanentAuthError(lastError?: string | null): boolean {
   if (!lastError) return false;
   return PERMANENT_AUTH_ERROR_RE.test(lastError);
+}
+
+export function isTransientNetworkError(message?: string | null): boolean {
+  if (!message) return false;
+  if (isPermanentAuthError(message)) return false;
+  return TRANSIENT_NETWORK_ERROR_RE.test(message);
 }
 
 export function isAccountDueForSync(

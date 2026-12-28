@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Inbox, Share2, Mail, Settings, LogOut, ChevronDown, KeyRound } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { messageOf, sendJson } from "@/lib/client";
+import { messageOf, prefetchResource, sendJson } from "@/lib/client";
 import { useToast } from "./toast";
 import { Brand } from "./brand";
 import { Menu, Spinner } from "./ui";
@@ -17,11 +17,23 @@ const items = [
   { href: "/admin/settings", label: "系统设置", short: "设置", icon: Settings },
 ];
 
+function prefetchRoute(href: string) {
+  if (href === "/admin/accounts") prefetchResource("/api/accounts");
+  else if (href === "/admin/shares") {
+    prefetchResource("/api/shares");
+    prefetchResource("/api/accounts?compact=1");
+  } else if (href === "/admin/settings") prefetchResource("/api/settings");
+}
+
 export function AdminNav({ username }: { username: string }) {
   const pathname = usePathname();
+  const [optimisticPath, setOptimisticPath] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const activePath = optimisticPath ?? pathname;
+  const navigating = Boolean(optimisticPath && optimisticPath !== pathname);
   useEffect(() => {
+    setOptimisticPath(null);
     document.title = (items.find((x) => x.href === pathname)?.label || "邮件中心") + " · MailHub";
   }, [pathname]);
   async function logout() {
@@ -35,10 +47,13 @@ export function AdminNav({ username }: { username: string }) {
     }
   }
   return (
-    <header className="app-header">
+    <header className="app-header relative">
       <Link
         href="/admin"
         aria-label="MailHub 首页"
+        onClick={() => {
+          if (pathname !== "/admin") setOptimisticPath("/admin");
+        }}
         className="hidden shrink-0 items-center pl-6 md:flex md:w-[200px] lg:w-[236px] xl:w-[252px]"
       >
         <Brand />
@@ -53,7 +68,12 @@ export function AdminNav({ username }: { username: string }) {
             href={href}
             aria-label={label}
             aria-current={pathname === href ? "page" : undefined}
-            className={cn("nav-item", pathname === href && "nav-current")}
+            onPointerEnter={() => prefetchRoute(href)}
+            onFocus={() => prefetchRoute(href)}
+            onClick={() => {
+              if (pathname !== href) setOptimisticPath(href);
+            }}
+            className={cn("nav-item", activePath === href && "nav-current")}
           >
             <Icon aria-hidden />
             <span className="hidden md:inline">{label}</span>
@@ -61,6 +81,7 @@ export function AdminNav({ username }: { username: string }) {
           </Link>
         ))}
       </nav>
+      {navigating && <span className="nav-progress" aria-hidden />}
       <div className="flex items-center justify-end pr-3 md:pr-6">
         <Menu
           label={username + " 管理员菜单"}

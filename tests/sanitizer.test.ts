@@ -74,4 +74,19 @@ describe("HTML sanitizer", () => {
       "Prefix suffix",
     );
   });
+
+  it("strips image/cid placeholders, divider runs, zero-width chars, and repeated subject prefixes", () => {
+    expect(
+      makeSnippet("[image: Google] 您已授权访问您的某些账号数据", "", "安全提醒"),
+    ).toBe("您已授权访问您的某些账号数据");
+    expect(
+      makeSnippet("[cid:logoimg] -------------------------------- 2026年12月27日 订单号：ABC123", "", "Apple 收据"),
+    ).toBe("2026年12月27日 订单号：ABC123");
+    expect(
+      makeSnippet("重要提示：如何更新 Netflix 同户设备 该链接将于 15 分钟后失效", "", "重要提示：如何更新 Netflix 同户设备"),
+    ).toBe("该链接将于 15 分钟后失效");
+    expect(makeSnippet("收据\u200b\u200c\ufeff ==== 感谢您的购买 22.99 EUR", "", "Apple 收据")).toBe(
+      "收据 感谢您的购买 22.99 EUR",
+    );
+  });
 });
