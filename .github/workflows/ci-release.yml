@@ -22,6 +22,17 @@ jobs:
   test:
     name: Typecheck, Tests & Build
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 12
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -49,10 +60,29 @@ jobs:
       - name: Build background worker
         run: npm run worker:build
 
+      - name: Integration tests with a disposable database and Chrome
+        env:
+          MAILHUB_TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          MAILHUB_TEST_BROWSER: '1'
+        run: |
+          export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)"
+          npm run test:integration
+
   docker:
     name: Multi-Arch Docker (GHCR & Docker Hub)
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 12
     permissions:
       contents: read
       packages: write
@@ -65,6 +95,24 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+
+      - name: Load the native production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: mailhub:verify
+          load: true
+          cache-from: type=gha
+
+      - name: Check entrypoint, migrations, web, worker, PDF and Chromium in the image
+        env:
+          MAILHUB_TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+        run: |
+          docker run --rm --init --network host --shm-size=768m \
+            -e MAILHUB_TEST_DATABASE_URL -e MAILHUB_TEST_STANDALONE_ROOT=1 -e MAILHUB_TEST_BROWSER=1 \
+            -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/tests:/app/tests:ro" \
+            mailhub:verify node scripts/integration.mjs
 
       - name: Configure target container registries
         id: registries

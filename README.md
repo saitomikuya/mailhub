@@ -10,10 +10,19 @@
 
 ---
 
+## v1.2 操作变化
+
+- **刷新列表** 只读取本地数据。需要主动查新时，选中邮箱后同步，或在邮箱管理中预览「全部同步」。可离开页面、查看进度、取消未开始的请求或仅重试失败项。
+- **将筛选结果标为已读** 作用于所有符合条件的分页，仅更改 MailHub。勾选单封或多封时，确认框会显示写回原邮箱的范围。筛选、对象或版本变化后需要重新确认。
+- **共用域名分享** 默认限定实际投递地址。根据邮件建立的单封链接默认 24 小时，持续分享默认 7 天。邮件时间窗口另行设置。已有链接、口令和权限保留。
+- 邮箱管理和公开分享每页显示 50 项。通过「需处理」和「建议复核」可直接查看同步异常及分享范围。收件箱支持固定、最近使用和按需展开分组。
+
+升级前请阅读[备份、切换和回退流程](./docs/DEPLOYMENT.md#upgrade)，避免新旧 Worker 同时运行。
+
 ## 核心功能与特色
 
 ### 1. 多协议邮箱统一聚合
-- **Gmail OAuth2**：基于 Google Cloud Gmail API，后台可视化指引发布生产版，避免 Token 7 天过期。
+- **Gmail OAuth2** 支持增量收信、授权状态检查和失效后的补收。[配置手册](docs/SETUP_GUIDE.md#gmail)介绍测试状态下的令牌有效期和发布要求。
 - **Outlook OAuth2**：基于 Microsoft Entra ID + Graph API，同时支持个人 Outlook/Hotmail 与组织账号。
 - **IMAP / XOAUTH2 批量导入**：支持 Gmail 应用专用密码与 Outlook Refresh Token JSON / CSV 一键导入（每次最多 100 个，导入前可预检）。
 - **Cloudflare Email Routing Webhook**：搭配轻量 Email Worker 秒级推送入库，支持 Catch-All 总收集与虚拟转发地址自动分拣。
@@ -37,7 +46,7 @@
 
 ## 界面预览
 
-> 以下截图均采集自实际部署实例，邮箱地址、域名、验证码、密钥与邮件正文隐私信息已打码处理。
+> 以下截图来自 v1.2 的本地测试环境，邮箱、邮件和验证码均为虚构样例。
 
 | 聚合收件箱 | 邮箱管理 |
 | --- | --- |
@@ -96,17 +105,13 @@ docker compose up -d
 
 ### 快速升级
 
-```bash
-cd /home/mailhub
-docker compose pull
-docker compose up -d
-```
+先备份数据库、邮件文件、配置及密钥。建议将 `MAILHUB_IMAGE` 固定为 `saitomikuya/mailhub:1.2.0` 或经核对的镜像摘要。按[升级步骤](./docs/DEPLOYMENT.md#upgrade)依次替换 Web 和 Worker，保留现有 PostgreSQL。
 
 ---
 
 ## 配套文档
 
-- [外部服务完整配置手册 (`docs/SETUP_GUIDE.md`)](./docs/SETUP_GUIDE.md)：保姆级中英文对照教程，覆盖 Caddy/Nginx HTTPS 反代、Google Cloud OAuth2 发布正式版、Microsoft Entra ID（含长期客户端密码）、Cloudflare Email Routing + Worker 及常见报错排查。
+- [外部服务完整配置手册 (`docs/SETUP_GUIDE.md`)](./docs/SETUP_GUIDE.md)：保姆级中英文对照教程，覆盖 Caddy/Nginx HTTPS 反代、Google Cloud OAuth2 发布正式版、Microsoft Entra ID（含密钥轮换）、Cloudflare Email Routing + Worker 及常见报错排查。
 - [部署与运维手册 (`docs/DEPLOYMENT.md`)](./docs/DEPLOYMENT.md)：目录映射、批量导入 JSON/CSV 示例、转发分拣方案、备份与升级指南。
 - [`Caddyfile.example`](./Caddyfile.example)：内置 Caddy 与宿主机 Caddy 两种反代模板（含 SSE 禁缓冲配置）。
 
@@ -125,7 +130,9 @@ npm run worker:build
 npm run test:integration
 ```
 
-集成测试需单独设置 `MAILHUB_TEST_DATABASE_URL`（使用 `127.0.0.1` 或 `[::1]` 的本机测试库，需建库权限），脚本会创建随机临时数据库、独立文件目录与本机模拟 IMAP，结束后自动清理。若设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`，还会验证 PDF 导出；再设置 `MAILHUB_TEST_BROWSER=1` 可运行桌面、手机、双会话同步及访客页面的浏览器回归。
+集成测试使用 `MAILHUB_TEST_DATABASE_URL`，仅接受本机 `127.0.0.1` 或 `[::1]` 上可建库的 PostgreSQL。脚本创建随机临时数据库、独立文件目录和模拟 IMAP 服务，结束后自动清理。设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 后验证 PDF 导出并核对生产构建的 API 路由。再启用 `MAILHUB_TEST_BROWSER=1` 可运行桌面、手机、双会话和访客回归。
+
+可选的[规模测试](./docs/DEPLOYMENT.md#benchmarks)覆盖 12 至 1,234 个邮箱、单域名多地址、实时连接和双 Worker。请使用隔离环境。
 
 ---
 

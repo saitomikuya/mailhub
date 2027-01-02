@@ -48,7 +48,7 @@ docker compose up -d
 所有 OAuth 密钥与 Cloudflare Webhook 密钥均可在后台 **「系统设置」(`/admin/settings`)** 中直接可视化填写（AES-256-GCM 加密入库并即时生效，无需修改 `.env` 或重启容器）：
 
 - **Gmail OAuth2（含避免 7 天过期发布正式版）**：见 [SETUP_GUIDE.md#gmail](./SETUP_GUIDE.md#gmail)
-- **Outlook OAuth2（含切换目录、权限与长期密码）**：见 [SETUP_GUIDE.md#outlook](./SETUP_GUIDE.md#outlook)
+- **Outlook OAuth2（含切换目录、权限与密钥轮换）**：见 [SETUP_GUIDE.md#outlook](./SETUP_GUIDE.md#outlook)
 - **Cloudflare Email Routing + Worker**：见 [SETUP_GUIDE.md#cloudflare](./SETUP_GUIDE.md#cloudflare)
 
 ### 备选方案：Gmail 应用专用密码（IMAP）
@@ -112,21 +112,77 @@ user1@gmail.com,16位应用专用密码,imap.gmail.com,Gmail组
 
 ---
 
+<a id="upgrade"></a>
+
 ## 6. 升级与回退
 
+v1.2 使用原有的 PostgreSQL、邮件目录和加密密钥。迁移增加同步队列、请求预算、心跳与检索索引。原有分享链接保留口令、时间窗口和权限。新建域名分享时请明确收件范围，尤其是「同时匹配 To / Cc」和「整个域名」。
+
+### 切换前
+
+1. 检查磁盘和未完成的远端标记。保存旧镜像的仓库摘要。先拉取目标镜像，再安排短维护窗口。
+2. 在受限目录保存配置、邮件和数据库。下例沿用默认容器名，在部署目录用 Bash 执行。若反向代理或密钥另有配置，请一并备份。
+3. 大库可先在低峰期对照 `drizzle/0003_inbox_indexes.sql` 创建索引。普通建索引语句会等待写锁。需要在线建索引时，先创建依赖的函数，再将各条索引语句单独改为 `CREATE INDEX CONCURRENTLY IF NOT EXISTS`，逐条在事务外执行并检查有效性。
+
 ```bash
-cd /home/mailhub
+set -euo pipefail
+umask 077
+backup="$(mktemp -d ../mailhub-backup-XXXXXXXX)"
+docker inspect mailhub-web --format '{{.Image}}' > "$backup/old-id"
+docker image inspect "$(cat "$backup/old-id")" --format '{{json .RepoDigests}}' > "$backup/old-digests"
+docker pull saitomikuya/mailhub:1.2.0
 
-# 1. 备份数据库（推荐）
-docker exec mailhub-postgres pg_dump -U mailhub mailhub | gzip > backup-$(date +%Y%m%d-%H%M).sql.gz
-
-# 2. 拉取最新镜像并平滑更新
-docker compose pull
-docker compose up -d
-
-# 3. 检查健康状态
-curl -fsS http://127.0.0.1:3000/api/health
-docker compose logs --tail=50 web worker
+docker compose stop -t 90 worker
+docker compose stop -t 45 web
+docker exec mailhub-postgres sh -ec 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup/db.dump"
+tar -czf "$backup/files.tar.gz" .env docker-compose.yml data
+(cd "$backup" && sha256sum db.dump files.tar.gz > SHA256SUMS && sha256sum -c SHA256SUMS)
+tar -tzf "$backup/files.tar.gz" >/dev/null
+docker exec -i mailhub-postgres pg_restore --list < "$backup/db.dump" >/dev/null
 ```
 
-> **提示**：如需固定版本，可在 `.env` 中设置 `MAILHUB_IMAGE=saitomikuya/mailhub:1.0.0`（或使用 `ghcr.io/saitomikuya/mailhub:1.0.0`）。Web 和 Worker 启动时会自动通过事务锁串行执行幂等数据库迁移。
+建议事先在独立 PostgreSQL 16 测试库执行一次 `pg_restore --exit-on-error --no-owner --no-acl`，对照邮箱、邮件、附件和分享数量。上面的目录检查只能验证归档可读。切勿在生产库试恢复。
+
+### 切换与核对
+
+在原来的 `.env` 中设置 `MAILHUB_IMAGE=saitomikuya/mailhub:1.2.0`，或填入已核对的 `saitomikuya/mailhub@sha256:…`。Web 和 Worker 使用同一个镜像。以下操作保留已运行的 PostgreSQL。
+
+```bash
+docker compose up -d --no-deps --wait --wait-timeout 120 web
+curl -fsS http://127.0.0.1:3000/api/health
+docker compose up -d --no-deps worker
+docker compose ps
+```
+
+重新加载后台，核对登录、分享权限、邮箱列表、待写回数量与 Worker 心跳。观察至少一个正常收信周期。若发生异常，先停止新 Worker，保存日志和切换后的新增数据。没有新格式中间进度、未完成同步或新范围规则时，可把 `MAILHUB_IMAGE` 改回已保存的仓库摘要，按相同顺序恢复 Web 和 Worker。无需删除新增表和索引。
+
+旧版不能解释 v1.2 的投递地址限定和部分分页进度。回退前检查新建或改过的分享、冷却期限和未完成分页。发现不兼容时先暂停相关访问与同步，保留当前数据并在隔离环境验证。避免让旧版本扩大访客范围或重复登录，不要直接用旧备份覆盖新邮件。
+
+## 7. 同步容量与故障排查
+
+- 「刷新列表」只查询 MailHub。「全部同步」跳过未到期、暂停、授权失效和冷却中的邮箱。单独同步与访客查新共用真实邮箱的任务和保护间隔。多个转发地址共用一个总收集邮箱时，只为该邮箱建立拉取任务。Cloudflare 域名由来信触发。
+- Web 写入任务后立即返回。Worker 在数据库中续租，进程中断的任务会在租约到期后重新领取。运行记录保存 7 天。取消只撤回本批未开始的申请，其他请求仍需要的任务会继续。服务商的等待时间优先于手动重试。
+- 同步与标记写回在同一数据库下最多同时执行 4 项。IMAP 每个主机的持续新建速率为每秒 4 次，允许短时突发。常驻连接默认上限 16 条，每主机 4 条。按需配置 `IMAP_IDLE_MAX` 和 `IMAP_IDLE_PER_HOST`。设 `IMAP_IDLE_MAX=0` 可仅用定时同步。没有 IDLE 名额的邮箱仍会按计划轮询。
+- 设定间隔是目标值。单主机有 1,234 个直连邮箱时，按每秒 4 次估算，一轮约需 5 分钟，邮件下载和重试还会延长队列。优先采用适当的收信间隔和共享总收集邮箱。不要通过重复点击或重启来绕过冷却。
+- 「邮箱管理」展示排队时长、心跳、可用空间、连接池等待和本分钟请求。请求统计覆盖应用主动计量的 Gmail、Graph、OAuth 和 IMAP 登录。它不代表所有网络包或服务商最终账单。Worker 每 15 秒更新一次心跳，超过 55 秒未更新视为离线，前台可见的邮箱管理页每 30 秒刷新一次。
+- 首次接入优先获取最近 50 封。后续增量按页保存进度，历史游标失效时尝试重建。IMAP 邮箱标识变化或历史边界不明时，打开「需处理」核对提示。确认提醒不会删除邮件或修改原邮箱。
+
+服务商政策可能变化，请结合自身配额检查 [Gmail 方法配额](https://developers.google.com/workspace/gmail/api/guides/quotas)、[Gmail 增量同步](https://developers.google.com/workspace/gmail/api/guides/sync)、[Graph 邮件同步](https://learn.microsoft.com/en-us/graph/delta-query-messages)和 [Graph 限流](https://learn.microsoft.com/en-us/graph/throttling)。
+
+<a id="benchmarks"></a>
+
+## 8. 隔离环境复测
+
+按 README 构建 Web 与 Worker，使用单独的本机 PostgreSQL 16 测试用户设置 `MAILHUB_TEST_DATABASE_URL`。不使用生产数据库、真实邮箱或外部 OAuth。基准测试均为可选项，每次重新创建临时库。在性能基准机设置 `MAILHUB_TEST_BUDGETS=1` 可同时校验首页、搜索、混合请求和前端响应目标。
+
+```bash
+export MAILHUB_TEST_BROWSER=1
+export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
+npm run test:integration
+for suite in all streams queue sync idle ux; do
+  MAILHUB_TEST_SCALE="$suite" MAILHUB_TEST_REPORT="reports/$suite.json" npm run test:integration
+done
+MAILHUB_TOUCH=1 MAILHUB_TEST_SCALE=ux MAILHUB_TEST_REPORT=reports/touch.json npm run test:integration
+```
+
+`all` 测量四档邮箱、混合请求和单域名地址。接口预热后采样 20 次，另做混合并发。`streams` 需要足够的文件描述符，测试 1,234 条链接及额外订阅。`queue` 只测任务受理和归并。`sync` 使用欢迎消息延迟 420 毫秒的本地 IMAP 模拟器跑完整轮。`idle` 测两个 Worker、暂停与冷却。`ux` 跑 13 档宽度、慢请求、失败回退及分享上限。可用 `MAILHUB_SCREENSHOTS` 指定截图目录，或给 `MAILHUB_AXE_PATH` 指定本机 axe-core 脚本进行辅助检查。

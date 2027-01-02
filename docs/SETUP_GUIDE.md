@@ -11,7 +11,7 @@
 | 服务 | 用途 | 前置要求 | 预计耗时 | 最容易踩的坑 |
 | --- | --- | --- | --- | --- |
 | **HTTPS 反向代理** | 提供正式 `https://` 域名，满足 OAuth 回调与 Webhook 要求 | 一个已解析到服务器 IP 的域名 | 3 分钟 | SSE 路径忘关缓冲导致新邮件不自动刷新 |
-| **Gmail OAuth2** | 直连个人或 Google Workspace Gmail 同步邮件 | Google 账号 | 5 分钟 | 没点「发布应用」导致 Token **7 天强制过期** |
+| **Gmail OAuth2** | 直连个人或 Google Workspace Gmail 同步邮件 | Google 账号 | 5 分钟 | 外部应用处于测试状态时，刷新令牌通常 7 天过期 |
 | **Outlook OAuth2** | 直连个人 Outlook / Hotmail 或 M365 组织邮箱 | Microsoft 账号 | 5~10 分钟 | 误停留在访客租户报 401；误填「机密 ID」而非「值」 |
 | **Cloudflare Email Routing** | 域名邮箱 / Catch-All 秒级推送入库 | 域名托管在 Cloudflare DNS | 5 分钟 | 已有正式邮局 MX 时误删旧记录；Worker 未部署导不出选项 |
 
@@ -199,9 +199,10 @@ curl -fsS https://mail.example.com/api/health
      - 应用首页 (`Application home page`)：`https://mail.example.com`
      - 应用隐私权政策链接 (`Privacy policy link`)：`https://mail.example.com/privacy`
      - 应用服务条款链接 (`Terms of service link`)：`https://mail.example.com/terms`
-4. **【关键一步】发布应用（避免 7 天过期）**：
+4. **【关键一步】检查应用受众与发布状态**：
    - 进入 **目标对象 (`Audience`)**，在 **发布状态 (`Publishing status`)** 下点击 **发布应用 (`Publish App`)** → 确认切换为 **正式版 (`In production`)**。
-   - 为什么要做这一步？处于 *Testing（测试）* 状态时，Refresh Token 会**每 7 天强制过期**。切换为 *In production* 后，个人自用**无需**向 Google 提交审核（授权时点 **「高级 (`Advanced`) → 继续前往 (`Go to ...`)」** 即可，支持最多 100 个账号），Token 长期有效。
+   - 外部应用处于测试状态且申请 Gmail 邮件权限时，刷新令牌通常在 7 天后过期。发布前核对目标用户、授权人数限制及验证要求。切换发布状态后仍要处理撤销和令牌失效。[Google 应用受众](https://support.google.com/cloud/answer/15549945?hl=en) · [令牌有效期](https://developers.google.com/identity/protocols/oauth2#expiration)
+   - MailHub 使用 `gmail.modify` 读取邮件并按管理员操作写回状态、移入回收站。该范围包含发信能力，应用不使用发信功能。[Gmail 授权范围](https://developers.google.com/workspace/gmail/api/auth/scopes)
 5. **创建 OAuth 客户端**：
    - 进入 **客户端 (`Clients`) → 创建客户端 (`Create Client`)**（旧版菜单为 **凭据 → 创建凭据 → OAuth 客户端 ID**）。
    - 应用类型 (`Application type`)：**Web 应用 (`Web application`)**
@@ -242,11 +243,10 @@ curl -fsS https://mail.example.com/api/health
    - 点击 **注册 (`Register`)**。
 3. 在应用 **概述 (`Overview`)** 页，把这 3 个 ID 先记到备忘录（**不要混淆**）：
    - **应用程序（客户端）ID (`Application (client) ID`)** → 填进 MailHub 的 Client ID。
-   - **对象 ID (`Object ID`)** → **仅**在下方 5.2 创建长期密码时用到。
    - **目录（租户）ID (`Directory (tenant) ID`)** → **仅**在下方 5.2 登录 Graph Explorer 时用到。
 4. **创建客户端密码**：进入左侧 **证书和密码 → 客户端密码 → 新建客户端密码 (`Certificates & secrets → Client secrets → New client secret`)**：
    - 描述 (`Description`)：`MailHub`
-   - 截止期限 (`Expires`)：选 **24 个月 (`24 months`)**（网页端最大选项）
+   - 截止期限（Expires）按组织要求设置，建议少于 12 个月。记录到期日。
    - 点击 **添加 (`Add`)** 后，**立刻复制「值 (`Value`)」列！**
    - **切记：不是「机密 ID (`Secret ID`)」！** 离开页面后「值」会被永久隐藏。
 5. **添加 API 权限**：进入左侧 **API 权限 → 添加权限 → Microsoft Graph → 委托的权限 (`API permissions → Add a permission → Microsoft Graph → Delegated permissions`)**，搜索并勾选以下 **3 项**，点击 **添加权限 (`Add permissions`)**：
@@ -265,38 +265,15 @@ curl -fsS https://mail.example.com/api/health
 
 看到分组右上角变成绿色 **已配置** 标签后，点击 **接入 Outlook 邮箱** 授权即可。
 
-### 5.2 进阶（可选）：创建长期客户端密码并清理旧密码
+### 5.2 到期提醒与轮换
 
-Entra 管理界面限制密码最长 24 个月；若希望避免每两年手动轮换，可通过官方 [Microsoft Graph Explorer](https://developer.microsoft.com/en-us/graph/graph-explorer) 调用接口创建自定义过期时间的密码（若组织策略限制了最长有效期，则以策略上限为准）：
+1. 在维护日历设置到期前 30 天和 7 天的提醒。记录应用名称、负责人、到期时间和密钥保管位置。
+2. 在原应用中创建新的客户端密码。先保留旧密码，将新值存入密码管理器。
+3. 在 MailHub 系统设置中更新 Outlook 的 Client Secret。若采用环境变量配置，同步更新受保护的部署配置并重建相应的 Web 与 Worker 容器。
+4. 确认一次使用新凭据的令牌刷新和后续正常收信，再移除旧密码。仅看到旧访问令牌仍然有效，无法验证新密码。
+5. 如凭据刷新失败，在旧密码有效期内回退配置，检查租户、应用 ID、密钥值及授权记录。
 
-1. 若当前 Graph Explorer 右上角显示 **`Personal`**（个人身份），先退出登录 —— 个人令牌无权修改应用注册，会报错 `not authorized to create apps using consumer identity`。
-2. 替换为你的目录租户 ID（或 `*.onmicrosoft.com` 域名），打开以下地址登录：
-   ```text
-   https://developer.microsoft.com/en-us/graph/graph-explorer?tenant=<TENANT_ID>
-   ```
-3. 登录后确认显示的是你的目录名（不再是 `Personal`）。
-4. 切换到 **Modify permissions** 选项卡，找到 **`Application.ReadWrite.All`** 并点击 **Consent** 授权。
-5. **创建长期密码**（URL 里必须填 **对象 ID / Object ID**，不是 Client ID）：
-   - 方法：`POST`
-   - URL：`https://graph.microsoft.com/v1.0/applications/<APP_OBJECT_ID>/addPassword`
-   - Request body：
-     ```json
-     {
-       "passwordCredential": {
-         "displayName": "MailHub-Permanent",
-         "endDateTime": "2299-12-31T23:59:59Z"
-       }
-     }
-     ```
-6. 返回 `200 OK` 后，复制响应体中的 **`secretText`**（仅展示一次），更新到 MailHub **「系统设置 → Outlook → Client Secret」** 并保存。
-7. **（可选）删除旧的 24 个月密码**：
-   - 先用 `GET https://graph.microsoft.com/v1.0/applications/<APP_OBJECT_ID>?$select=passwordCredentials` 查看列表，找到旧密码对应的 **`keyId`**（保留 `MailHub-Permanent`）。
-   - 再用 `POST https://graph.microsoft.com/v1.0/applications/<APP_OBJECT_ID>/removePassword`，Body 填 `{"keyId": "<OLD_SECRET_KEY_ID>"}`。
-   - 返回 `204 No Content` 即删除成功。
-
----
-
-<a id="cloudflare"></a>
+请遵循当前租户策略和 [Microsoft 应用凭据指南](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials)。
 
 ## 6. 配置 Cloudflare Email Routing + Worker
 
