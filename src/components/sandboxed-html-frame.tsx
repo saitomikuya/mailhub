@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { ImagePreference, useExternalImages } from "./mail-images";
 
 function escapePlainText(input: string): string {
   return input
@@ -16,12 +17,14 @@ export function SandboxedHtmlFrame({
   textFallback = "",
   minHeight = 420,
   expanded: _expanded = false,
+  showImageControl = false,
   className,
 }: {
   html?: string;
   textFallback?: string;
   minHeight?: number;
   expanded?: boolean;
+  showImageControl?: boolean;
   className?: string;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
@@ -31,9 +34,9 @@ export function SandboxedHtmlFrame({
   const mediaCleanupRef = useRef<(() => void) | null>(null);
   const [height, setHeight] = useState(minHeight);
 
-  const [allowedFor, setAllowedFor] = useState<string>();
-  const external = /<img\b[^>]*\bsrc\s*=\s*["']?https?:/i.test(html || "");
-  const allow = !!html && allowedFor === html;
+  const showExternal = useExternalImages();
+  const external = useMemo(() => /<img\b[^>]*\ssrc\s*=\s*["']?https?:/i.test(html || ""), [html]);
+  const allow = external && showExternal;
   const srcDoc = useMemo(() => {
     const rawHtml = (html ?? "").trim();
     const processed = rawHtml
@@ -102,7 +105,9 @@ export function SandboxedHtmlFrame({
       body.style.transformOrigin = "0 0";
       body.style.transform = `scale(${scale})`;
     }
-    const h = Math.ceil(root.scrollHeight * scale) + 4;
+    // The root's scrollHeight is at least the viewport height. Adding padding
+    // to that on each image load would grow a short message indefinitely.
+    const h = Math.ceil(Math.max(body.scrollHeight, body.offsetHeight) * scale) + 4;
     const nextHeight = Math.max(minHeight, h);
     setHeight((prev) => (Math.abs(prev - nextHeight) <= 1 ? prev : nextHeight));
   }, [minHeight]);
@@ -192,13 +197,8 @@ export function SandboxedHtmlFrame({
 
   return (
     <>
-      {external && !allow && (
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-quiet">
-          <span>已阻止外部图片，防止追踪阅读记录</span>
-          <button type="button" className="link" onClick={() => setAllowedFor(html)}>
-            本次显示图片
-          </button>
-        </div>
+      {showImageControl && external && (
+        <ImagePreference className="btn btn-sm btn-plain ml-auto flex text-xs text-quiet" />
       )}
       <iframe
         ref={ref}

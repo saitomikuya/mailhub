@@ -206,12 +206,39 @@ function deliver(
     "Subject: " + subject,
     ...extra,
     "MIME-Version: 1.0",
-    ...(attachment ? ['Content-Type: multipart/mixed; boundary="fixture"', "", "--fixture"] : []),
+    ...(attachment
+      ? [
+          'Content-Type: multipart/mixed; boundary="fixture"',
+          "",
+          "--fixture",
+          'Content-Type: multipart/alternative; boundary="choice"',
+          "",
+          "--choice",
+        ]
+      : []),
     "Content-Type: text/plain; charset=utf-8",
     "",
     body,
     ...(attachment
       ? [
+          "--choice",
+          'Content-Type: multipart/related; boundary="related"',
+          "",
+          "--related",
+          "Content-Type: text/html; charset=utf-8",
+          "",
+          "<p>" + body + "</p>",
+          '<img src="cid:local" alt="inline-test">',
+          '<img src="https://images.example.invalid/receipt.gif" alt="external-test">',
+          "--related",
+          "Content-Type: image/gif",
+          "Content-Transfer-Encoding: base64",
+          "Content-ID: <local>",
+          "Content-Disposition: inline",
+          "",
+          "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+          "--related--",
+          "--choice--",
           "--fixture",
           'Content-Type: text/plain; name="sample.txt"',
           'Content-Disposition: attachment; filename="sample.txt"',
@@ -482,6 +509,8 @@ async function run() {
     assert.equal(res.queued, 0);
   }
   const detail = (await get("/api/emails/" + mail)).email;
+  assert.match(detail.htmlBodySanitized, /src="data:image\/gif;base64,/);
+  assert.match(detail.htmlBodySanitized, /src="https:\/\/images\.example\.invalid\/receipt.gif"/);
   const attachment = detail.attachments[0].id;
   assert.equal(detail.attachments.length, 1);
   assert.equal(
@@ -691,7 +720,12 @@ async function run() {
   const publicRoot = "/api/public/" + secured.token;
   await call(publicRoot, { as: "visitor", expect: 401 });
   await post(publicRoot + "/unlock", { passcode: "abcde123" }, 200, "visitor");
-  const page = await call(publicRoot, { as: "visitor" });
+  const [page] = await Promise.all([
+    call(publicRoot, { as: "visitor" }),
+    call(publicRoot, { as: "guest", expect: 401 }),
+    call(publicRoot + "?summary=1", { as: "visitor" }),
+    call(publicRoot + "?summary=1", { as: "guest", expect: 401 }),
+  ]);
   assert.deepEqual(
     page.emails.map((m) => m.id),
     [otp.emailId],

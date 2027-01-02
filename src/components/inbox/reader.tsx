@@ -25,6 +25,7 @@ import { isCloudflareDomainProvider, resolveRecipientAddress } from "@/lib/mail/
 import { CopyButton } from "../copy-button";
 import { DownloadButton } from "../download-button";
 import { SandboxedHtmlFrame } from "../sandboxed-html-frame";
+import { ImagePreference } from "../mail-images";
 import { useToast } from "../toast";
 import { Feedback, IconButton, Menu, Spinner } from "../ui";
 import { Avatar } from "./message-row";
@@ -146,6 +147,7 @@ export function MessageReader({
                 >
                   导出 PDF
                 </DownloadButton>
+                <ImagePreference />
                 {!!email.textBody && !!email.htmlBodySanitized && (
                   <button type="button" onClick={() => setText(!text)}>
                     <Mail />

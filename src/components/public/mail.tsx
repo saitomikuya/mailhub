@@ -33,6 +33,7 @@ function Body({ url, initial }: { url: string; initial?: { htmlBodySanitized: st
   if (!data) return <Feedback error={error} retry={reload} />;
   return data.htmlBodySanitized ? (
     <SandboxedHtmlFrame
+      showImageControl
       html={data.htmlBodySanitized}
       textFallback={data.textBody}
       minHeight={200}

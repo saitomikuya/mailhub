@@ -100,6 +100,7 @@ export async function browserFlow({ origin, username, password, mail, token }) {
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   });
   const errors = [];
+  const pictures = new Map();
   const open = async () => {
     const ctx = await browser.newContext({
       baseURL: origin,
@@ -107,10 +108,19 @@ export async function browserFlow({ origin, username, password, mail, token }) {
       locale: "zh-CN",
       serviceWorkers: "block",
     });
-    await ctx.route("**/*", (route) =>
-      new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
-    );
     const page = await ctx.newPage();
+    pictures.set(page, []);
+    await ctx.route("**/*", (route) => {
+      const req = route.request();
+      if (req.url() === "https://images.example.invalid/receipt.gif") {
+        pictures.get(page).push(req.headers().referer);
+        return route.fulfill({
+          contentType: "image/gif",
+          body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64"),
+        });
+      }
+      return new URL(req.url()).origin === origin ? route.continue() : route.abort();
+    });
     page.on("pageerror", (e) => errors.push(e.name));
     page.setDefaultTimeout(10000);
     return page;
@@ -121,6 +131,25 @@ export async function browserFlow({ origin, username, password, mail, token }) {
       "horizontal overflow",
     );
   const btn = (p, name) => p.getByRole("button", { name, exact: true });
+  const images = async (p, external, expected) => {
+    const frame = p.locator('iframe[title="邮件正文预览"]');
+    await frame.waitFor();
+    assert(!(await frame.getAttribute("sandbox")).includes("allow-scripts"));
+    const content = frame.contentFrame();
+    await content
+      .locator("img[alt=external-test]" + (external ? '[src^="https:"]' : ":not([src])"))
+      .waitFor({ state: "attached" });
+    for (const kind of external ? ["inline", "external"] : ["inline"]) {
+      const img = content.locator("img[alt=" + kind + "-test]");
+      await img.evaluate((el) => el.decode());
+      assert.equal(await img.evaluate((el) => el.naturalWidth), 1);
+    }
+    assert.deepEqual(pictures.get(p), Array(expected).fill(undefined));
+  };
+  const toggleImages = async (p, label) => {
+    await btn(p.locator(".reader"), "更多邮件操作").click();
+    await p.getByText(label, { exact: true }).click();
+  };
   const row = (p) => p.locator('[data-message="' + mail + '"]');
   const go = (p, path) => p.goto(path, { waitUntil: "domcontentloaded" });
   try {
@@ -141,6 +170,14 @@ export async function browserFlow({ origin, username, password, mail, token }) {
     await go(other, "/admin?mail=" + mail);
     await other.locator(".reader-article").waitFor();
     await other.getByText("实时接收", { exact: true }).first().waitFor();
+    await images(other, true, 1);
+    await toggleImages(other, "隐藏外部图片");
+    await images(other, false, 1);
+    await other.reload({ waitUntil: "domcontentloaded" });
+    await other.getByText("实时接收", { exact: true }).first().waitFor();
+    await images(other, false, 1);
+    await toggleImages(other, "自动显示外部图片");
+    await images(other, true, 2);
     await btn(row(page), "添加星标").click();
     await btn(other.locator(".reader"), "取消星标").waitFor();
     await btn(row(page), "取消星标").click();
@@ -153,6 +190,7 @@ export async function browserFlow({ origin, username, password, mail, token }) {
     await checkWidth(page);
     await row(page).locator(".message-link").click();
     await page.locator(".reader-article").waitFor();
+    await images(page, true, 1);
     await checkWidth(page);
     await page
       .getByRole("region", { name: "阅读邮件" })
@@ -182,6 +220,17 @@ export async function browserFlow({ origin, username, password, mail, token }) {
     await guest.getByText("单封分享", { exact: true }).waitFor();
     await guest.getByText("Order 10%_off", { exact: true }).first().waitFor();
     assert.equal(await guest.getByText("Order 20% discount", { exact: true }).count(), 0);
+    await images(guest, true, 1);
+    await btn(guest, "隐藏外部图片").click();
+    await images(guest, false, 1);
+    await guest.reload({ waitUntil: "domcontentloaded" });
+    await btn(guest, "自动显示外部图片").waitFor();
+    await images(guest, false, 1);
+    await btn(guest, "自动显示外部图片").click();
+    await images(guest, true, 2);
+    console.log(
+      "✓ MIME images, default remote loading without referrer, opt-out across reload and restore",
+    );
     await checkWidth(guest);
     assert.deepEqual(errors, []);
     console.log(
