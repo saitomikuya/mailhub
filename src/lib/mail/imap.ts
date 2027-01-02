@@ -20,6 +20,8 @@ async function resolveImapAuth(creds: ImapCredentials): Promise<{
     throw new Error("XOAUTH2 模式缺少 refreshToken");
   }
 
+  if (creds.accessToken && creds.expiresAt && creds.expiresAt > Date.now() + 60000)
+    return { auth: { user: creds.username, accessToken: creds.accessToken } };
   if (creds.oauthProvider === "gmail") {
     const s = await getRuntimeSettings();
     const client = new googleAuth.OAuth2(
@@ -30,7 +32,13 @@ async function resolveImapAuth(creds: ImapCredentials): Promise<{
     await beforeRequest("oauth");
     const { token } = await client.getAccessToken();
     if (!token) throw new Error("Gmail XOAUTH2 access token 获取失败");
-    return { auth: { user: creds.username, accessToken: token } };
+    const updatedCreds = {
+      ...creds,
+      accessToken: token,
+      expiresAt: client.credentials.expiry_date ?? undefined,
+    };
+    await persistToken(updatedCreds);
+    return { auth: { user: creds.username, accessToken: token }, updatedCreds };
   }
 
   // Default to Outlook XOAUTH2
@@ -41,20 +49,15 @@ async function resolveImapAuth(creds: ImapCredentials): Promise<{
     tenantId: creds.tenantId,
   });
 
-  if (creds.refreshToken !== refreshed.refreshToken)
-    await persistToken({...creds, refreshToken: refreshed.refreshToken});
-  return {
-    auth: { user: creds.username, accessToken: refreshed.accessToken },
-    updatedCreds: {
-      ...creds,
-      refreshToken: refreshed.refreshToken,
-    },
-  };
+  const updatedCreds = { ...creds, ...refreshed };
+  await persistToken(updatedCreds);
+  return { auth: { user: creds.username, accessToken: refreshed.accessToken }, updatedCreds };
 }
 
 function createImapClient(
   creds: ImapCredentials,
   auth: { user: string; pass?: string; accessToken?: string },
+  idle = false,
 ): ImapFlow {
   const client = new ImapFlow({
     host: creds.host,
@@ -66,7 +69,7 @@ function createImapClient(
     logger: false,
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
-    socketTimeout: 45_000,
+    socketTimeout: idle ? 300_000 : 45_000,
   });
   // Socket errors also arrive as events after an awaited command has failed.
   client.on("error", () => client.close());
@@ -74,7 +77,7 @@ function createImapClient(
 }
 
 export function testImapConnection(creds: ImapCredentials) {
-  return withProvider({account: fingerprint(creds.username)},()=>testConnection(creds));
+  return withProvider({ account: fingerprint(creds.username) }, () => testConnection(creds));
 }
 async function testConnection(creds: ImapCredentials): Promise<{
   ok: boolean;
@@ -86,7 +89,7 @@ async function testConnection(creds: ImapCredentials): Promise<{
   try {
     const { auth, updatedCreds } = await resolveImapAuth(creds);
     client = createImapClient(creds, auth);
-    await beforeRequest("imap",1,creds.host);
+    await beforeRequest("imap", 1, creds.host);
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
     let messageCount = 0;
@@ -119,7 +122,12 @@ function parseCursor(cursor: string | null): ImapCursor | null {
   try {
     const parsed = JSON.parse(cursor) as Partial<ImapCursor>;
     if (typeof parsed.lastUid === "number" && parsed.uidValidity) {
-      return { uidValidity: String(parsed.uidValidity), lastUid: parsed.lastUid, through: parsed.through, pending: parsed.pending };
+      return {
+        uidValidity: String(parsed.uidValidity),
+        lastUid: parsed.lastUid,
+        through: parsed.through,
+        pending: parsed.pending,
+      };
     }
   } catch {
     // ignore
@@ -159,7 +167,7 @@ export async function syncImapAccount(
   let warning: string | undefined;
 
   try {
-    await beforeRequest("imap",1,creds.host);
+    await beforeRequest("imap", 1, creds.host);
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
     try {
@@ -168,21 +176,28 @@ export async function syncImapAccount(
       const totalExists = mailbox ? mailbox.exists : 0;
 
       const parsedCursor = parseCursor(cursor);
-      const validCursor = parsedCursor && parsedCursor.uidValidity === uidValidity ? parsedCursor : null;
+      const validCursor =
+        parsedCursor && parsedCursor.uidValidity === uidValidity ? parsedCursor : null;
 
       let highestUid = validCursor?.lastUid ?? 0;
-      if (cursor && !validCursor) warning="收件箱标识已变化，已按首次接入读取最近 50 封。请核对较早的邮件。";
+      if (cursor && !validCursor)
+        warning = "收件箱标识已变化，已按首次接入读取最近 50 封。请核对较早的邮件。";
       let pending: number[] = [];
-      const loadUids = async (ids:number[]) => {
+      const loadUids = async (ids: number[]) => {
         if (!ids.length) return;
         const missing = new Set(ids);
-        for await (const msg of client.fetch(ids.join(","), {uid:true,flags:true,internalDate:true,source:true},{uid:true})) {
+        for await (const msg of client.fetch(
+          ids.join(","),
+          { uid: true, flags: true, internalDate: true, source: true },
+          { uid: true },
+        )) {
           if (!missing.delete(msg.uid)) continue;
           await ingestFetched(msg);
         }
         if (missing.size) {
-          const remaining=await client.search({uid:[...missing].join(",")},{uid:true});
-          if (!remaining || remaining.length) throw new Error("IMAP 未完整返回所选邮件，将从上次进度重试");
+          const remaining = await client.search({ uid: [...missing].join(",") }, { uid: true });
+          if (!remaining || remaining.length)
+            throw new Error("IMAP 未完整返回所选邮件，将从上次进度重试");
         }
       };
 
@@ -211,8 +226,8 @@ export async function syncImapAccount(
       };
 
       if (validCursor?.pending?.length && validCursor.through) {
-        highestUid=validCursor.through;
-        pending=validCursor.pending.slice(INITIAL_FETCH_LIMIT);
+        highestUid = validCursor.through;
+        pending = validCursor.pending.slice(INITIAL_FETCH_LIMIT);
         await loadUids(validCursor.pending.slice(0, INITIAL_FETCH_LIMIT));
         // Include mail arriving during a multi-page recovery on the next pass.
         hasMore = !!(mailbox && mailbox.uidNext > highestUid + 1);
@@ -281,11 +296,13 @@ export async function syncImapAccount(
             if (candidates.length <= BACKFILL_GUARD_THRESHOLD) {
               selectedUids = candidates.map((c) => c.uid);
             } else {
-              const cutoff = Math.min(Date.now() - BACKFILL_RECENT_WINDOW_MS,
-                lastSuccess ? lastSuccess.getTime()-3600_000 : Infinity);
-              const pool = candidates.filter(c=>c.dateMs===null || c.dateMs>=cutoff);
+              const cutoff = Math.min(
+                Date.now() - BACKFILL_RECENT_WINDOW_MS,
+                lastSuccess ? lastSuccess.getTime() - 3600_000 : Infinity,
+              );
+              const pool = candidates.filter((c) => c.dateMs === null || c.dateMs >= cutoff);
               if (pool.length < candidates.length)
-                warning="已跳过服务商批量回填的较早邮件，请在原邮箱核对历史记录。";
+                warning = "已跳过服务商批量回填的较早邮件，请在原邮箱核对历史记录。";
               pool.sort((a, b) => {
                 const ad = a.dateMs ?? -Infinity;
                 const bd = b.dateMs ?? -Infinity;
@@ -293,16 +310,19 @@ export async function syncImapAccount(
                 return b.uid - a.uid;
               });
               selectedUids = pool.slice(0, INITIAL_FETCH_LIMIT).map((c) => c.uid);
-              pending=pool.slice(INITIAL_FETCH_LIMIT).map(c=>c.uid);
+              pending = pool.slice(INITIAL_FETCH_LIMIT).map((c) => c.uid);
             }
             await loadUids(selectedUids);
           }
         }
       }
 
-      hasMore ||= pending.length>0;
-      nextCursor = JSON.stringify(pending.length ? {uidValidity,lastUid:validCursor!.lastUid,through:highestUid,pending}
-        : { uidValidity, lastUid: highestUid });
+      hasMore ||= pending.length > 0;
+      nextCursor = JSON.stringify(
+        pending.length
+          ? { uidValidity, lastUid: validCursor!.lastUid, through: highestUid, pending }
+          : { uidValidity, lastUid: highestUid },
+      );
     } finally {
       lock.release();
     }
@@ -316,7 +336,8 @@ export async function syncImapAccount(
     inserted,
     nextCursor,
     updatedCredentials: updatedCreds ?? creds,
-    hasMore, warning,
+    hasMore,
+    warning,
   };
 }
 
@@ -325,22 +346,36 @@ export async function updateImapFlags(
   remoteId: string | string[],
   patch: EmailFlagPatch,
 ): Promise<ImapCredentials | undefined> {
-  const ids=Array.isArray(remoteId)?remoteId:[remoteId];
-  const parts=ids[0]?.split(":")??[];
-  const numbers=ids.map(id=>id.split(":"));
-  if (!ids.length || numbers.some(p=>p.length!==2 || p[0]!==parts[0] || !/^\d+$/.test(p[1]) || !Number.isSafeInteger(Number(p[1])) || Number(p[1])<=0))
+  const ids = Array.isArray(remoteId) ? remoteId : [remoteId];
+  const parts = ids[0]?.split(":") ?? [];
+  const numbers = ids.map((id) => id.split(":"));
+  if (
+    !ids.length ||
+    numbers.some(
+      (p) =>
+        p.length !== 2 ||
+        p[0] !== parts[0] ||
+        !/^\d+$/.test(p[1]) ||
+        !Number.isSafeInteger(Number(p[1])) ||
+        Number(p[1]) <= 0,
+    )
+  )
     throw new Error("无效的 IMAP 邮件标识");
-  if (ids.length>1 && patch.isDeleted) throw new Error("请逐封移入回收站");
-  const uid=numbers.map(p=>p[1]).join(",");
+  if (ids.length > 1 && patch.isDeleted) throw new Error("请逐封移入回收站");
+  const uid = numbers.map((p) => p[1]).join(",");
 
   const { auth, updatedCreds } = await resolveImapAuth(creds);
   const client = createImapClient(creds, auth);
   try {
-    await beforeRequest("imap",1,creds.host);
+    await beforeRequest("imap", 1, creds.host);
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
     try {
-      if (parts.length !== 2 || !client.mailbox || String(client.mailbox.uidValidity) !== parts[0]) {
+      if (
+        parts.length !== 2 ||
+        !client.mailbox ||
+        String(client.mailbox.uidValidity) !== parts[0]
+      ) {
         throw new Error("IMAP 收件箱标识已变化，已取消远端操作");
       }
       if (patch.isDeleted) {
@@ -380,82 +415,97 @@ interface IdleEntry {
   credHash: string;
   timer?: ReturnType<typeof setTimeout>;
 }
-type IdleTarget={id:string;credentials:ImapCredentials};
-function hashCredentials(creds:ImapCredentials) {
+type IdleTarget = { id: string; credentials: ImapCredentials };
+function hashCredentials(creds: ImapCredentials) {
   return crypto.createHash("sha256").update(JSON.stringify(creds)).digest("hex");
 }
 
 export class ImapIdleManager {
-  private entries=new Map<string, IdleEntry>();
+  private entries = new Map<string, IdleEntry>();
+  private unsupported = new Map<string, number>();
   constructor(
-    private readonly onNewMessage:(accountId:string)=>void,
+    private readonly onNewMessage: (accountId: string) => void,
     // Only the login occupies a provider slot. The persistent connection has
     // its own per-host and global limit and must not starve regular polling.
-    private readonly admit:(account:IdleTarget,connect:()=>Promise<void>)=>Promise<void>,
+    private readonly admit: (account: IdleTarget, connect: () => Promise<void>) => Promise<void>,
   ) {}
-  get connected() { return [...this.entries.values()].filter(e=>e.client?.usable).length; }
-  reconcile(rows:IdleTarget[],limit=16,perHost=4) {
-    const hosts=new Map<string,number>();
-    const desired=new Map<string,IdleTarget>();
+  get connected() {
+    return [...this.entries.values()].filter((e) => e.client?.usable).length;
+  }
+  reconcile(rows: IdleTarget[], limit = 16, perHost = 4) {
+    const hosts = new Map<string, number>();
+    const desired = new Map<string, IdleTarget>();
+    for (const [key, until] of this.unsupported)
+      if (until <= Date.now()) this.unsupported.delete(key);
     for (const row of rows) {
-      if(desired.size>=limit) break;
-      const key=row.credentials.host.toLowerCase();
-      const n=hosts.get(key)??0;
-      if(n>=perHost) continue;
-      hosts.set(key,n+1);
-      desired.set(row.id,row);
+      if (desired.size >= limit) break;
+      const key = row.credentials.host.toLowerCase();
+      if (this.unsupported.has(row.id)) continue;
+      const n = hosts.get(key) ?? 0;
+      if (n >= perHost) continue;
+      hosts.set(key, n + 1);
+      desired.set(row.id, row);
     }
-    for(const [id,entry] of this.entries){
-      const target=desired.get(id);
-      if(!target || entry.credHash!==hashCredentials(target.credentials)) this.stop(id,entry);
+    for (const [id, entry] of this.entries) {
+      const target = desired.get(id);
+      if (!target || entry.credHash !== hashCredentials(target.credentials)) this.stop(id, entry);
     }
-    let offset=0;
+    let offset = 0;
     for (const row of desired.values()) {
       if (this.entries.has(row.id)) continue;
-      const entry:IdleEntry={stopped:false,credHash:hashCredentials(row.credentials)};
-      this.entries.set(row.id,entry);
-      entry.timer=setTimeout(()=>void this.start(row,entry),1000*(++offset)+Math.random()*1000);
+      const entry: IdleEntry = { stopped: false, credHash: hashCredentials(row.credentials) };
+      this.entries.set(row.id, entry);
+      entry.timer = setTimeout(
+        () => void this.start(row, entry),
+        1000 * ++offset + Math.random() * 1000,
+      );
       entry.timer.unref();
     }
   }
-  private async start(row:IdleTarget,entry:IdleEntry) {
-    if(entry.stopped) return;
-    const {id,credentials}=row;
-    let release:(()=>void)|undefined;
+  private async start(row: IdleTarget, entry: IdleEntry) {
+    if (entry.stopped) return;
+    const { id, credentials } = row;
+    let release: (() => void) | undefined;
     try {
-      await this.admit(row,async()=>{
+      await this.admit(row, async () => {
         if (entry.stopped) return;
-        const {auth,updatedCreds}=await resolveImapAuth(credentials);
-        if (updatedCreds) entry.credHash=hashCredentials(updatedCreds);
-        await beforeRequest("imap",1,credentials.host);
+        const { auth, updatedCreds } = await resolveImapAuth(credentials);
+        if (updatedCreds) entry.credHash = hashCredentials(updatedCreds);
+        await beforeRequest("imap", 1, credentials.host);
         if (entry.stopped) return;
-        const client=createImapClient(credentials,auth);
-        entry.client=client;
+        const client = createImapClient(credentials, auth, true);
+        entry.client = client;
         await client.connect();
-        if (entry.stopped || !client.capabilities.has("IDLE")) return;
-        const lock=await client.getMailboxLock("INBOX");
-        release=()=>lock.release();
-        client.on("exists",evt=>{
-          if(!entry.stopped && evt.count>evt.prevCount) this.onNewMessage(id);
+        if (entry.stopped) return;
+        if (!client.capabilities.has("IDLE")) {
+          // Continue normal polling. Do not re-probe a non-IDLE server every minute.
+          this.unsupported.set(id, Date.now() + 86400000);
+          return;
+        }
+        const lock = await client.getMailboxLock("INBOX");
+        release = () => lock.release();
+        client.on("exists", (evt) => {
+          if (!entry.stopped && evt.count > evt.prevCount) this.onNewMessage(id);
         });
       });
-      const client=entry.client;
-      if(!client || !release) return;
-      while(!entry.stopped && client.usable) if(!(await client.idle())) break;
+      const client = entry.client;
+      if (!client || !release) return;
+      while (!entry.stopped && client.usable) if (!(await client.idle())) break;
     } catch {
       // Login failures are persisted by admit(). Connection loss is reconciled
       // after the next cooldown check, never by an unbounded reconnect loop.
     } finally {
       release?.();
-      this.stop(id,entry);
+      this.stop(id, entry);
     }
   }
-  private stop(id:string,entry:IdleEntry) {
-    entry.stopped=true;
+  private stop(id: string, entry: IdleEntry) {
+    entry.stopped = true;
     clearTimeout(entry.timer);
     entry.client?.close();
-    if (this.entries.get(id)===entry) this.entries.delete(id);
+    if (this.entries.get(id) === entry) this.entries.delete(id);
   }
-  stopAll() { for(const [id,e] of this.entries) this.stop(id,e); }
+  stopAll() {
+    for (const [id, e] of this.entries) this.stop(id, e);
+  }
 }
-

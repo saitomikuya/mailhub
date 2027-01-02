@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -57,11 +58,24 @@ const fields: Record<Section, SettingKey[]> = {
 };
 const sources = { db: "已保存", env: "来自环境变量", none: "未设置" };
 
-function GuideCallout({ href, text, compact = false }: { href: string; text: string; compact?: boolean }) {
+function GuideCallout({
+  href,
+  text,
+  compact = false,
+}: {
+  href: string;
+  text: string;
+  compact?: boolean;
+}) {
   if (compact) {
     return (
       <div className="flex justify-end pt-1">
-        <a className="link text-xs text-quiet hover:text-accent" href={href} target="_blank" rel="noreferrer">
+        <a
+          className="link text-xs text-quiet hover:text-accent"
+          href={href}
+          target="_blank"
+          rel="noreferrer"
+        >
           <BookOpen className="size-3.5" />
           配置说明
           <ArrowUpRight className="size-3" />
@@ -117,7 +131,11 @@ function SettingsGroup({
             ) : (
               state && (
                 <span
-                  className={cn("tag", state === "已配置" && "tag-ok", state === "请检查" && "tag-warn")}
+                  className={cn(
+                    "tag",
+                    state === "已配置" && "tag-ok",
+                    state === "请检查" && "tag-warn",
+                  )}
                 >
                   {state === "已配置" && <Check className="size-3.5" />}
                   {state}
@@ -142,6 +160,10 @@ function SettingsGroup({
 }
 
 export default function SettingsPage() {
+  const router = useRouter();
+  const back = useSearchParams().get("returnTo");
+  const destination = back && ["gmail", "outlook", "forward", "cf"].includes(back) ? back : "";
+  const returnUrl = "/admin/accounts?add=" + destination;
   const overview = useResource<Overview>("/api/settings");
   const toast = useToast();
   const [open, setOpen] = useState<Section | null>("site");
@@ -242,7 +264,22 @@ export default function SettingsPage() {
         return next;
       });
       if (generatedWebhookSecret) setGenerated(generatedWebhookSecret);
-      else toast.success("设置已生效");
+      else {
+        toast.success("设置已生效");
+        const complete =
+          destination === "gmail"
+            ? updated.status.gmailOAuthReady
+            : destination === "outlook"
+              ? updated.status.outlookOAuthReady
+              : updated.status.webhookReady;
+        if (
+          destination &&
+          complete &&
+          analyzeBaseUrl(updated.callbacks.baseUrl).valid &&
+          Object.keys(draft).every((key) => key in payload)
+        )
+          router.push(returnUrl);
+      }
       setVersion((n) => n + 1);
     } catch (e) {
       setError(messageOf(e));
@@ -270,10 +307,16 @@ export default function SettingsPage() {
       } else patch[key] = raw;
     }
     const replacesWebhook = !!patch.inboundWebhookSecret && data?.status.webhookReady;
-    if (replacesWebhook || patch.appBaseUrl || patch.googleClientSecret || patch.microsoftClientSecret) {
+    if (
+      replacesWebhook ||
+      patch.appBaseUrl ||
+      patch.googleClientSecret ||
+      patch.microsoftClientSecret
+    ) {
       const messages = [
         patch.appBaseUrl && "站点地址将影响授权回调、分享链接与 Webhook，请核对域名。",
-        (patch.googleClientSecret || patch.microsoftClientSecret) && "新应用凭据将用于邮箱授权和同步。",
+        (patch.googleClientSecret || patch.microsoftClientSecret) &&
+          "新应用凭据将用于邮箱授权和同步。",
         replacesWebhook && "请同时更新 Cloudflare Worker 密钥，否则新邮件将无法送达。",
       ].filter(Boolean);
       setConfirm({
@@ -446,6 +489,14 @@ export default function SettingsPage() {
           </a>
         </header>
         <div className="space-y-3">
+          {destination && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-blue-50 p-3 text-[13px] text-blue-900">
+              <span>{generated ? "请先复制新密钥，再继续接入。" : "完成配置后继续添加邮箱。"}</span>
+              <Link href={returnUrl} className="link">
+                返回接入流程
+              </Link>
+            </div>
+          )}
           {mismatch && (
             <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 p-4 text-[13px] leading-5 text-amber-900">
               <AlertTriangle className="size-4" />
@@ -516,7 +567,10 @@ export default function SettingsPage() {
                   )}
                 </div>
                 {kind === "outlook" && (
-                  <details className="fold" open={draft.microsoftTenantId !== undefined || undefined}>
+                  <details
+                    className="fold"
+                    open={draft.microsoftTenantId !== undefined || undefined}
+                  >
                     <summary>租户设置</summary>
                     <div>{input("microsoftTenantId", "Tenant ID", "common")}</div>
                   </details>
@@ -533,7 +587,7 @@ export default function SettingsPage() {
                   text={
                     kind === "gmail"
                       ? "不会创建 Google Cloud OAuth 应用，或遇到 7 天授权过期？"
-                      : "不会在 Microsoft Entra 注册应用、切换目录或创建长期密码？"
+                      : "查看 Microsoft 应用注册、目录与密钥轮换步骤"
                   }
                 />
               </>,
@@ -631,7 +685,10 @@ export default function SettingsPage() {
           <p className="text-sm leading-6">
             密钥仅显示一次。请复制到 Cloudflare Worker 的 INBOUND_WEBHOOK_SECRET。
           </p>
-          <code data-sensitive="" className="my-4 block break-all rounded-xl bg-slate-50 p-4 text-sm">
+          <code
+            data-sensitive=""
+            className="my-4 block break-all rounded-xl bg-slate-50 p-4 text-sm"
+          >
             {generated}
           </code>
           <CopyButton label="复制密钥" value={generated} variant="primary" size="md" />

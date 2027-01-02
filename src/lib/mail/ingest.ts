@@ -37,7 +37,10 @@ export async function storedRemoteIds(accountId: string, ids: string[], catchAll
         target,
         inArray(
           emails.accountId,
-          db.select({ id: accounts.id }).from(accounts).where(eq(accounts.parentCatchAllId, accountId)),
+          db
+            .select({ id: accounts.id })
+            .from(accounts)
+            .where(eq(accounts.parentCatchAllId, accountId)),
         ),
       )
     : target;
@@ -203,7 +206,9 @@ export async function ingestRawEmail(input: IngestRawEmailInput): Promise<Ingest
     emailId,
     accountId: assignedAccountId,
     receivedAt: receivedAt.toISOString(),
-    delivery: input.envelopeTo ? crypto.createHash("sha256").update(input.envelopeTo.trim().toLowerCase()).digest("hex") : undefined,
+    delivery: input.envelopeTo
+      ? crypto.createHash("sha256").update(input.envelopeTo.trim().toLowerCase()).digest("hex")
+      : undefined,
   });
 
   return { inserted: true, emailId, assignedAccountId };

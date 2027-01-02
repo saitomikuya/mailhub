@@ -18,9 +18,35 @@ export interface Mailbox {
   lastSyncAt: string | null;
   lastError: string | null;
   shareRuleNames?: string[];
+  retryAt?: string | null;
+  authBlocked?: boolean;
+  syncWarning?: string | null;
+  childCount?: number;
 }
 export interface Mailboxes {
   accounts: Mailbox[];
+  page?: number;
+  pageSize?: number;
+  total?: number;
+  matched?: number;
+  groups?: string[];
+  issues?: number;
+  active?: number;
+  health?: {
+    online: boolean;
+    queued: number;
+    running: number;
+    ageSec: number;
+    requests: number;
+    units: number;
+    logins: number;
+    limited: number;
+    retries: number;
+    merged: number;
+    idle: number;
+    freeBytes: number | null;
+    dbWait: number;
+  };
   oauthConfigured: { gmail: boolean; outlook: boolean };
   webhookConfigured: boolean;
   appBaseUrl: string;

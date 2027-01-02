@@ -34,16 +34,16 @@ function AccountPicker({
 }) {
   const [q, setQ] = useState("");
   const [limit, setLimit] = useState(50);
-  const allIds = new Set(boxes.map(b => b.id));
-  const missing = ids.filter(id => !allIds.has(id));
+  const allIds = new Set(boxes.map((b) => b.id));
+  const missing = ids.filter((id) => !allIds.has(id));
   const chosen = new Set(ids);
   const list = boxes.filter((box) =>
     [box.email, box.displayName, box.groupName].some((s) =>
       s.toLowerCase().includes(q.toLowerCase().trim()),
     ),
   );
-  const allListedSelected = list.length > 0 && list.every(box => chosen.has(box.id));
-  const over = !allListedSelected && new Set([...ids, ...list.map(b=>b.id)]).size > 500;
+  const allListedSelected = list.length > 0 && list.every((box) => chosen.has(box.id));
+  const over = !allListedSelected && new Set([...ids, ...list.map((b) => b.id)]).size > 500;
   function toggleAllListed() {
     if (allListedSelected) {
       const drop = new Set(list.map((b) => b.id));
@@ -57,7 +57,12 @@ function AccountPicker({
       <legend className="mb-2 flex w-full items-center gap-2 text-[13px] font-medium text-slate-700">
         邮箱 <span className="text-xs font-normal text-quiet">已选 {ids.length}</span>
         {list.length > 1 && (
-          <button type="button" className="link ml-auto text-xs" onClick={toggleAllListed} disabled={over}>
+          <button
+            type="button"
+            className="link ml-auto text-xs"
+            onClick={toggleAllListed}
+            disabled={over}
+          >
             {allListedSelected ? "取消全选" : "选中结果 · " + list.length}
           </button>
         )}
@@ -76,7 +81,10 @@ function AccountPicker({
           className="mb-2"
           placeholder="按分组、名称或地址搜索"
           value={q}
-          onChange={v => { setQ(v); setLimit(50); }}
+          onChange={(v) => {
+            setQ(v);
+            setLimit(50);
+          }}
           label="搜索邮箱"
         />
       )}
@@ -85,7 +93,7 @@ function AccountPicker({
         data-sensitive=""
         className="custom-scrollbar max-h-40 overflow-y-auto rounded-xl border border-line p-1"
       >
-        {list.slice(0,limit).map((a) => {
+        {list.slice(0, limit).map((a) => {
           const on = chosen.has(a.id);
           const isCf = !!a.provider && isCloudflareDomainProvider(a.provider);
           const primaryLabel = isCf
@@ -101,7 +109,8 @@ function AccountPicker({
             >
               <input
                 type="checkbox"
-                checked={on} disabled={!on && ids.length >= 500}
+                checked={on}
+                disabled={!on && ids.length >= 500}
                 onChange={() => change(on ? ids.filter((id) => id !== a.id) : [...ids, a.id])}
               />
               <span className="truncate" title={primaryLabel}>
@@ -115,7 +124,11 @@ function AccountPicker({
             </label>
           );
         })}
-        {list.length > limit && <button type="button" className="link p-2" onClick={()=>setLimit(limit+50)}>继续显示 {Math.min(50,list.length-limit)} 个</button>}
+        {list.length > limit && (
+          <button type="button" className="link p-2" onClick={() => setLimit(limit + 50)}>
+            继续显示 {Math.min(50, list.length - limit)} 个
+          </button>
+        )}
         {!list.length && <p className="hint px-2 py-3">没有匹配的邮箱</p>}
       </div>
       {!!missing.length && (
@@ -162,29 +175,33 @@ export function ShareEditor({
   const sourceId = rule?.sourceEmailId || source?.id || undefined;
   const [draft, setDraft] = useState(() => initialDraft(start, boxes));
   const original = useRef(draft);
-  const guard = useDiscardGuard(JSON.stringify(draft) !== JSON.stringify(original.current),onClose);
+  const guard = useDiscardGuard(
+    JSON.stringify(draft) !== JSON.stringify(original.current),
+    onClose,
+  );
   const [customWindow, setCustomWindow] = useState(
     !windowOptions.some(([value]) => value === draft.timeWindowMinutes),
   );
   const [customExpiry, setCustomExpiry] = useState(!!draft.expiresAt);
+  const expiryEdited = useRef(false);
+  const [changeSource, setChangeSource] = useState(
+    !source &&
+      (!rule?.accountIds.length || rule.accountIds.some((id) => !boxes.some((b) => b.id === id))),
+  );
   const [showRecipientFilter, setShowRecipientFilter] = useState(() =>
     Boolean(
       draft.recipientEmails.trim() ||
-        boxes.some(
-          (b) =>
-            draft.accountIds.includes(b.id) &&
-            b.provider &&
-            isCloudflareDomainProvider(b.provider),
-        ),
+      boxes.some(
+        (b) =>
+          draft.accountIds.includes(b.id) && b.provider && isCloudflareDomainProvider(b.provider),
+      ),
     ),
   );
   const hasCfSelected = boxes.some(
-    (b) =>
-      draft.accountIds.includes(b.id) &&
-      b.provider &&
-      isCloudflareDomainProvider(b.provider),
+    (b) => draft.accountIds.includes(b.id) && b.provider && isCloudflareDomainProvider(b.provider),
   );
-  const recipientFilterOpen = showRecipientFilter || hasCfSelected || Boolean(draft.recipientEmails.trim());
+  const recipientFilterOpen =
+    showRecipientFilter || hasCfSelected || Boolean(draft.recipientEmails.trim());
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -193,13 +210,30 @@ export function ShareEditor({
   const broad = !draft.single && !hasFilter(scope.whitelistConfig);
   const domainShare = hasCfSelected && !draft.single;
   const domainWide = domainShare && draft.recipientScope === "domain";
-  const missingAddress = domainShare && (draft.recipientScope === "envelope" || draft.recipientScope === "headers") &&
-    (!scope.whitelistConfig.recipientEmails?.length || scope.whitelistConfig.recipientEmails.some(a => !/^[^\s@*]+@[^\s@*]+$/.test(a)));
-  const addressLabel = draft.single ? "仅此邮件" : domainWide ? "整个域名" :
-    scope.whitelistConfig.recipientEmails?.length ? scope.whitelistConfig.recipientEmails.join("，") :
-      domainShare ? draft.recipientScope === "legacy" ? "整个域名（原规则）" : "待选投递地址" :
-      draft.accountIds.length + " 个邮箱";
-  const preview = usePreview(draft.accountIds.length && !missingAddress ? JSON.stringify(scope) : null);
+  const missingAddress =
+    domainShare &&
+    (draft.recipientScope === "envelope" || draft.recipientScope === "headers") &&
+    (!scope.whitelistConfig.recipientEmails?.length ||
+      scope.whitelistConfig.recipientEmails.some((a) => !/^[^\s@*]+@[^\s@*]+$/.test(a)));
+  const addressLabel = draft.single
+    ? "仅此邮件"
+    : domainWide
+      ? "整个域名"
+      : scope.whitelistConfig.recipientEmails?.length
+        ? scope.whitelistConfig.recipientEmails.length === 1
+          ? scope.whitelistConfig.recipientEmails[0]
+          : scope.whitelistConfig.recipientEmails[0] +
+            " 等 " +
+            scope.whitelistConfig.recipientEmails.length +
+            " 个地址"
+        : domainShare
+          ? draft.recipientScope === "legacy"
+            ? "整个域名（原规则）"
+            : "待选投递地址"
+          : draft.accountIds.length + " 个邮箱";
+  const preview = usePreview(
+    draft.accountIds.length && !missingAddress ? JSON.stringify(scope) : null,
+  );
   const otp = draft.mode === "OTP";
   const expiration = !!draft.expiresAt && !(new Date(draft.expiresAt).getTime() > Date.now());
   const blocked = draft.single && preview.data && !preview.data.summary.matchedWithinWindow;
@@ -209,6 +243,7 @@ export function ShareEditor({
     setFailure("");
   }
   function set<K extends keyof Draft>(key: K, value: Draft[K]) {
+    if (key === "expiresAt") expiryEdited.current = true;
     patch({ [key]: value });
   }
   function toggleDefaultTerm(term: string) {
@@ -253,14 +288,19 @@ export function ShareEditor({
       single,
       accountIds: [source.accountId],
       senders: single ? "" : source.fromAddress,
-      recipientEmails: !single && hasCfSelected ? source.envelopeTo?.trim() || "" : "",
-      recipientScope: "envelope",
-      expiresAt: localDate(Date.now() + (single ? 1 : 7) * 86400000),
+      recipientEmails:
+        !single && source.accountProvider === "cloudflare_domain"
+          ? source.envelopeTo?.trim() || ""
+          : "",
+      recipientScope: source.accountProvider === "cloudflare_domain" ? "envelope" : "headers",
+      expiresAt: expiryEdited.current
+        ? draft.expiresAt
+        : localDate(Date.now() + (single ? 1 : 7) * 86400000),
       subjectKeywords: "",
       subjectRegex: "",
       bodyKeywords: "",
       maxItems: otp ? "10" : "50",
-      timeWindowMinutes: otp ? "30" : "",
+      timeWindowMinutes: otp ? "15" : "",
     });
   }
   function submit() {
@@ -272,7 +312,11 @@ export function ShareEditor({
       setFailure("请至少选择一个邮箱");
       return;
     }
-    if (draft.locked && (!rule?.hasPasscode || draft.passcode) && draft.passcode.trim().length < 4) {
+    if (
+      draft.locked &&
+      (!rule?.hasPasscode || draft.passcode) &&
+      draft.passcode.trim().length < 4
+    ) {
       setFailure("访问口令至少 4 位");
       return;
     }
@@ -280,10 +324,14 @@ export function ShareEditor({
       setFailure("链接到期时间应晚于现在");
       return;
     }
-    if (missingAddress) { setFailure("请选择投递地址，或明确选择整个域名"); return; }
+    if (missingAddress) {
+      setFailure("请选择投递地址，或明确选择整个域名");
+      return;
+    }
     if (!preview.data || blocked) return;
     const cautions = [
-      domainShare && (domainWide || !scope.whitelistConfig.recipientEmails?.length) &&
+      domainShare &&
+        (domainWide || !scope.whitelistConfig.recipientEmails?.length) &&
         "范围包含域名下所有投递地址，新地址收到的匹配邮件也会显示。",
       !draft.locked && !draft.expiresAt && "链接没有口令和到期日，持有链接的人可以长期访问。",
       draft.allowDownloadAttachments && "访客可以下载附件，可能包含个人资料。",
@@ -309,6 +357,8 @@ export function ShareEditor({
         rule ? "/api/shares/" + rule.id : "/api/shares",
         payload,
         rule ? "PATCH" : "POST",
+        undefined,
+        rule?.updatedAt,
       );
       onSaved(saved.rule, !rule);
     } catch (e) {
@@ -328,13 +378,29 @@ export function ShareEditor({
         dismiss={false}
         footer={
           <>
-            <div className="flex w-full flex-wrap items-center gap-x-2 text-xs text-quiet" data-sensitive="">
-              <strong className={cn("max-w-full truncate",domainWide && "text-amber-800")} title={addressLabel}>{addressLabel}</strong>
-              <span>{permissionLabel(draft)}</span>
-              <span>{draft.expiresAt ? draft.expiresAt.replace("T"," ") + " 到期" : "长期"}</span>
+            <div
+              className="flex w-full flex-wrap items-center gap-x-2 text-xs text-quiet"
+              data-sensitive=""
+            >
+              <strong
+                className={cn(
+                  "max-w-full max-h-12 overflow-y-auto break-anywhere",
+                  domainWide && "text-amber-800",
+                )}
+                title={addressLabel}
+              >
+                {addressLabel}
+              </strong>
+              <span>
+                {permissionLabel(draft)}
+                {draft.locked ? " · 有口令" : ""}
+              </span>
+              <span>{draft.expiresAt ? draft.expiresAt.replace("T", " ") + " 到期" : "长期"}</span>
               {preview.data && <span>可见 {preview.data.summary.matchedWithinWindow} 封</span>}
             </div>
-            {error && <Feedback className="max-h-24 w-full overflow-y-auto text-xs" error={error} />}
+            {error && (
+              <Feedback className="max-h-24 w-full overflow-y-auto text-xs" error={error} />
+            )}
             <button
               type="button"
               className="btn btn-plain mr-auto px-1 text-accent lg:hidden"
@@ -426,34 +492,84 @@ export function ShareEditor({
               </div>
               {!draft.single && (
                 <>
-                  <AccountPicker
-                    boxes={boxes}
-                    ids={draft.accountIds}
-                    change={v => patch({accountIds:v, recipientScope:
-                      boxes.some(b=>v.includes(b.id) && b.provider==="cloudflare_domain") ? "envelope" : "headers"})}
-                  />
+                  {!changeSource && draft.accountIds.length ? (
+                    <button
+                      type="button"
+                      className="flex min-h-11 w-full min-w-0 items-center justify-between gap-3 rounded-xl border border-line px-3 text-left text-[13px]"
+                      onClick={() => setChangeSource(true)}
+                    >
+                      <span className="truncate">
+                        {draft.accountIds.length === 1
+                          ? boxes.find((a) => a.id === draft.accountIds[0])?.email || "来源已移除"
+                          : draft.accountIds.length + " 个邮箱"}
+                      </span>
+                      <span className="shrink-0 font-medium text-accent">更换邮箱</span>
+                    </button>
+                  ) : (
+                    <AccountPicker
+                      boxes={boxes}
+                      ids={draft.accountIds}
+                      change={(v) =>
+                        patch({
+                          accountIds: v,
+                          recipientScope: boxes.some(
+                            (b) => v.includes(b.id) && b.provider === "cloudflare_domain",
+                          )
+                            ? "envelope"
+                            : "headers",
+                        })
+                      }
+                    />
+                  )}
                   {domainShare && (
                     <div className="space-y-2 rounded-xl border border-line bg-slate-50 p-3">
                       <Field label="投递范围">
-                        <select className="control" value={draft.recipientScope}
-                          onChange={e=>patch({recipientScope:e.target.value as Draft["recipientScope"], recipientEmails:e.target.value==="domain"?"":draft.recipientEmails})}>
-                          {rule && !rule.whitelistConfig.recipientScope && <option value="legacy">保留原匹配方式</option>}
+                        <select
+                          className="control"
+                          value={draft.recipientScope}
+                          onChange={(e) =>
+                            patch({
+                              recipientScope: e.target.value as Draft["recipientScope"],
+                              recipientEmails:
+                                e.target.value === "domain" ? "" : draft.recipientEmails,
+                            })
+                          }
+                        >
+                          {rule && !rule.whitelistConfig.recipientScope && (
+                            <option value="legacy">保留原匹配方式</option>
+                          )}
                           <option value="envelope">仅实际投递地址</option>
                           <option value="headers">同时匹配 To / Cc</option>
                           <option value="domain">整个域名</option>
                         </select>
                       </Field>
-                      {domainWide ? <p className="hint text-amber-800">该域名所有匹配邮件都可能显示。</p> :
-                        <Field label="限定收件地址" hint={draft.recipientScope==="envelope" ? "只匹配实际投递地址，不含抄送。地址用逗号分隔。" :
-                          draft.recipientScope==="legacy" ? "保留原有投递与邮件头匹配。更改地址请先选择新的匹配方式。" : "含收件人和抄送栏的地址。"}>
-                          <textarea rows={2} className="control" value={draft.recipientEmails}
-                            disabled={draft.recipientScope==="legacy"} aria-invalid={!!draft.recipientEmails && missingAddress}
-                            onChange={e=>set("recipientEmails",e.target.value)}
-                            placeholder="输入完整地址" />
-                        </Field>}
+                      {domainWide ? (
+                        <p className="hint text-amber-800">该域名所有匹配邮件都可能显示。</p>
+                      ) : (
+                        <Field
+                          label="限定收件地址"
+                          hint={
+                            draft.recipientScope === "envelope"
+                              ? "只匹配实际投递地址，不含抄送。地址用逗号分隔。"
+                              : draft.recipientScope === "legacy"
+                                ? "保留原有投递与邮件头匹配。更改地址请先选择新的匹配方式。"
+                                : "含收件人和抄送栏的地址。"
+                          }
+                        >
+                          <textarea
+                            rows={2}
+                            className="control"
+                            value={draft.recipientEmails}
+                            disabled={draft.recipientScope === "legacy"}
+                            aria-invalid={!!draft.recipientEmails && missingAddress}
+                            onChange={(e) => set("recipientEmails", e.target.value)}
+                            placeholder="输入完整地址"
+                          />
+                        </Field>
+                      )}
                     </div>
                   )}
-                  <details className="fold" open={!preset || undefined}>
+                  <details className="fold" open={(!preset && !source) || undefined}>
                     <summary>
                       发件人与主题
                       {preset && (
@@ -471,29 +587,32 @@ export function ShareEditor({
                           onChange={(e) => set("senders", e.target.value)}
                         />
                       </Field>
-                      {!domainShare && (recipientFilterOpen ? (
-                        <Field
-                          label="限定收件地址"
-                          hint="仅分享发给这些地址的邮件，留空则不限。"
-                        >
-                          <textarea
-                            rows={2}
-                            className="control resize-y"
-                            placeholder="例如 netflix@moestar.org，逗号或换行分隔"
-                            value={draft.recipientEmails}
-                            onChange={(e) => patch({recipientEmails:e.target.value,recipientScope:"headers"})}
-                          />
-                        </Field>
-                      ) : (
-                        <button
-                          type="button"
-                          className="link text-xs"
-                          onClick={() => setShowRecipientFilter(true)}
-                        >
-                          <Plus className="size-3.5" />
-                          限定特定收件地址（可选）
-                        </button>
-                      ))}
+                      {!domainShare &&
+                        (recipientFilterOpen ? (
+                          <Field label="限定收件地址" hint="仅分享发给这些地址的邮件，留空则不限。">
+                            <textarea
+                              rows={2}
+                              className="control resize-y"
+                              placeholder="例如 netflix@moestar.org，逗号或换行分隔"
+                              value={draft.recipientEmails}
+                              onChange={(e) =>
+                                patch({
+                                  recipientEmails: e.target.value,
+                                  recipientScope: "headers",
+                                })
+                              }
+                            />
+                          </Field>
+                        ) : (
+                          <button
+                            type="button"
+                            className="link text-xs"
+                            onClick={() => setShowRecipientFilter(true)}
+                          >
+                            <Plus className="size-3.5" />
+                            限定特定收件地址（可选）
+                          </button>
+                        ))}
                       <Field label="主题包含">
                         <input
                           className="control"
@@ -775,7 +894,8 @@ export function ShareEditor({
                   {draft.useDefault && (
                     <details className="fold" open={draft.disabledDefaults.length > 0 || undefined}>
                       <summary>
-                        管理默认敏感词（已启用 {enabledDefaultCount} / {DEFAULT_SENSITIVE_BLACKLIST.length}）
+                        管理默认敏感词（已启用 {enabledDefaultCount} /{" "}
+                        {DEFAULT_SENSITIVE_BLACKLIST.length}）
                       </summary>
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -864,7 +984,10 @@ export function ShareEditor({
                     </>
                   )}
                   {otp && (
-                    <Field label="验证码提取正则" hint={"用括号标出验证码，如 code[:：]\\s*(\\d{6})"}>
+                    <Field
+                      label="验证码提取正则"
+                      hint={"用括号标出验证码，如 code[:：]\\s*(\\d{6})"}
+                    >
                       <input
                         className="control font-mono"
                         maxLength={200}

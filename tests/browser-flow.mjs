@@ -69,6 +69,9 @@ export async function browserFlow({ origin, username, password, mail, token }) {
     await page.keyboard.press("Escape");
     await go(page, "/admin/accounts");
     await page.getByLabel("搜索邮箱", { exact: true }).fill("orders@");
+    await page.waitForFunction(
+      () => document.querySelectorAll('button[aria-label="更多邮箱操作"]').length === 1,
+    );
     await btn(page, "更多邮箱操作").click();
     await btn(page, "编辑邮箱").click();
     await page.getByRole("dialog").getByLabel("备注").waitFor();

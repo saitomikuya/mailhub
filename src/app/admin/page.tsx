@@ -27,7 +27,7 @@ export default async function AdminInboxPage({
   if (accountId) qs.set("accountId", accountId);
 
   const [initialAccounts, initialList, initialDetail] = await Promise.all([
-    getInboxAccounts(),
+    getInboxAccounts(accountId),
     getEmailListPage(accountId ? { accountId } : {}, 1, PAGE_SIZE),
     mailId ? getEmailDetail(mailId) : Promise.resolve(null),
   ]);

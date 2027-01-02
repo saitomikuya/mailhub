@@ -4,6 +4,10 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS auth_blocked boolean NOT NULL DEFA
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS sync_failures integer NOT NULL DEFAULT 0;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS sync_warning text;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS sync_due_at timestamptz;
+-- Older workers only stored the reason. Exclude those rows from the due
+-- scan so invalid grants cannot keep healthy mailboxes out of the batch.
+UPDATE accounts SET auth_blocked=true
+WHERE NOT auth_blocked AND status='error' AND last_error ~* 'insufficient permission|权限不足|invalid_grant|unauthorized_client|authenticationfailed|invalid credentials|invalid_client|aadsts(700082|70043|50173)|token.*过期|已失效';
 CREATE TABLE IF NOT EXISTS mail_sync_jobs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   account_id uuid REFERENCES accounts(id) ON DELETE SET NULL,
@@ -30,6 +34,7 @@ CREATE TABLE IF NOT EXISTS mail_sync_runs (
   created_at timestamptz NOT NULL DEFAULT now(),
   summary jsonb NOT NULL
 );
+CREATE INDEX IF NOT EXISTS sync_run_recent ON mail_sync_runs(created_at DESC);
 CREATE TABLE IF NOT EXISTS mail_sync_targets (
   run_id uuid NOT NULL REFERENCES mail_sync_runs(id) ON DELETE CASCADE,
   job_id uuid NOT NULL REFERENCES mail_sync_jobs(id) ON DELETE CASCADE,

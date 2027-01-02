@@ -40,7 +40,15 @@ export function CopyAddress({
 }
 
 type WebhookResult = { ok: boolean; status: number; elapsedMs: number; error?: string };
-export function WebhookTest({ url, ready, dirty }: { url: string; ready: boolean; dirty: boolean }) {
+export function WebhookTest({
+  url,
+  ready,
+  dirty,
+}: {
+  url: string;
+  ready: boolean;
+  dirty: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   const [response, setResponse] = useState<WebhookResult>();
   const [error, setError] = useState("");
@@ -83,7 +91,7 @@ export function WebhookTest({ url, ready, dirty }: { url: string; ready: boolean
         ) : response ? (
           <span role="status" className="tag tag-ok">
             <CheckCircle className="size-3.5" />
-            连接正常 · {response.elapsedMs} ms
+            接口连接正常 · {response.elapsedMs} ms · 尚未测试实际投递
           </span>
         ) : (
           <span className="hint">仅校验密钥和连通性，不写入邮件。</span>

@@ -58,7 +58,10 @@ vi.mock("@/db", () => ({
 
 import { POST } from "@/app/api/inbound/cloudflare/route";
 
-function makeWebhookRequest(envelopeTo: string, body = "From: a@b.com\r\nSubject: Hi\r\n\r\nHello") {
+function makeWebhookRequest(
+  envelopeTo: string,
+  body = "From: a@b.com\r\nSubject: Hi\r\n\r\nHello",
+) {
   return new Request("https://mail.example.com/api/inbound/cloudflare", {
     method: "POST",
     headers: {
@@ -93,7 +96,9 @@ describe("Cloudflare domain provider helpers", () => {
     expect(isSyncableProvider("cloudflare_domain")).toBe(false);
     expect(isCloudflareDomainProvider("cloudflare_domain")).toBe(true);
     expect(isCloudflareDomainProvider("forward_virtual")).toBe(false);
-    expect(resolveRecipientAddress("bcc@moestar.org", ["list@example.com"])).toBe("bcc@moestar.org");
+    expect(resolveRecipientAddress("bcc@moestar.org", ["list@example.com"])).toBe(
+      "bcc@moestar.org",
+    );
     expect(resolveRecipientAddress(null, ["fallback@moestar.org"])).toBe("fallback@moestar.org");
     expect(resolveRecipientAddress("", [])).toBe("");
   });
@@ -187,9 +192,15 @@ describe("Cloudflare inbound webhook routing", () => {
 
   it("uses distinct remoteId hashes for identical raw email delivered to two recipients in same domain", async () => {
     const raw = "From: svc@example.com\r\nSubject: Multi\r\n\r\nBody";
-    mock.selectRowsQueue.push([], [{ id: "cf-1", provider: "cloudflare_domain", isCatchAll: false, status: "active" }]);
+    mock.selectRowsQueue.push(
+      [],
+      [{ id: "cf-1", provider: "cloudflare_domain", isCatchAll: false, status: "active" }],
+    );
     await POST(makeWebhookRequest("a@moestar.org", raw));
-    mock.selectRowsQueue.push([], [{ id: "cf-1", provider: "cloudflare_domain", isCatchAll: false, status: "active" }]);
+    mock.selectRowsQueue.push(
+      [],
+      [{ id: "cf-1", provider: "cloudflare_domain", isCatchAll: false, status: "active" }],
+    );
     await POST(makeWebhookRequest("b@moestar.org", raw));
 
     const r1 = mock.ingestRawEmail.mock.calls[0][0].remoteId;

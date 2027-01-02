@@ -25,8 +25,8 @@ export type Feed = { rule: PublicRule; emails: PublicEmailDTO[]; serverTime: num
 type Refreshed = {
   emails: PublicEmailDTO[];
   cooldownRemainingSec: number;
-  syncState:"done"|"local"|"queued"|"running"|"paused"|"cooling";
-  lastSyncAt?:number;
+  syncState: "done" | "local" | "queued" | "running" | "paused" | "cooling";
+  lastSyncAt?: number;
   version: string;
   serverTime: number;
 };
@@ -41,9 +41,10 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
   const [failure, setFailure] = useState<Failure | undefined>(() => initial?.failure);
   const [notice, setNotice] = useState("");
   const [connected, setConnected] = useState(false);
-  const [waiting,setWaiting]=useState(false);
-  const [offline,setOffline]=useState(false);
-  const [checked,setChecked]=useState(initial?.data?.serverTime);
+  const [waiting, setWaiting] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [connectionAttempt, reconnect] = useState(0);
+  const [checked, setChecked] = useState(initial?.data?.serverTime);
   const [refreshing, setRefreshing] = useState(false);
   const [cooldown, setCooldown] = useState(() =>
     initial?.data ? Date.now() + initial.data.rule.cooldownRemainingSec * 1000 : 0,
@@ -58,13 +59,14 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
   const version = rule?.version;
   const clock = useCallback((serverTime: number, seconds: number) => {
     setOffset(serverTime - Date.now());
-    setCooldown(Date.now() + seconds * 1000);
+    setCooldown((current) => Math.max(current, Date.now() + seconds * 1000));
   }, []);
   const clear = useCallback(() => {
     activeRefresh.current?.abort();
     pending.current?.abort();
     setWaiting(false);
     setChecked(undefined);
+    setCooldown(0);
     setRefreshing(false);
     setData(undefined);
     setFailure(undefined);
@@ -133,13 +135,18 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
           void load(true);
         }, 480);
     };
-    let deadlineTimer:ReturnType<typeof setTimeout>;
+    let deadlineTimer: ReturnType<typeof setTimeout>;
+    let reconnectTimer: ReturnType<typeof setTimeout>;
     events.addEventListener("connected", (evt) => {
-      const info=JSON.parse(evt.data);
-      if(info.version!==version) {revalidate();return;}
+      const info = JSON.parse(evt.data);
+      if (info.version !== version) {
+        revalidate();
+        return;
+      }
       clearTimeout(deadlineTimer);
-      if(info.deadline && info.deadline-Date.now()<2000000000)
-        deadlineTimer=setTimeout(revalidate,Math.max(0,info.deadline-Date.now()+50));
+      const ttl = info.deadline - (info.serverTime ?? Date.now());
+      if (info.deadline && ttl < 2000000000)
+        deadlineTimer = setTimeout(revalidate, Math.max(0, ttl + 50));
       setConnected(true);
       setOffline(false);
       if (connectedOnce) schedule();
@@ -151,14 +158,21 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
     events.onerror = () => {
       setConnected(false);
       setOffline(true);
-      if (events.readyState === EventSource.CLOSED) schedule();
+      if (events.readyState === EventSource.CLOSED) {
+        schedule();
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => reconnect((n) => n + 1), 65000 + Math.random() * 5000);
+      }
     };
     const resume = () => {
       if (!document.hidden) schedule();
     };
-    const disconnect=()=>{setOffline(true);setConnected(false);};
-    window.addEventListener("online",resume);
-    window.addEventListener("offline",disconnect);
+    const disconnect = () => {
+      setOffline(true);
+      setConnected(false);
+    };
+    window.addEventListener("online", resume);
+    window.addEventListener("offline", disconnect);
     const check = setInterval(() => {
       if (!document.hidden) void load(true);
     }, 90_000);
@@ -167,15 +181,16 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
     return () => {
       setConnected(false);
       clearTimeout(again);
+      clearTimeout(reconnectTimer);
       clearTimeout(deadlineTimer);
-      window.removeEventListener("online",resume);
-      window.removeEventListener("offline",disconnect);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("offline", disconnect);
       clearInterval(check);
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("pageshow", resume);
       events.close();
     };
-  }, [api, clear, load, version]);
+  }, [api, clear, load, version, connectionAttempt]);
 
   // Expiry is enforced on the server for every request. Also clear an open page
   // without waiting for a new message or an SSE heartbeat.
@@ -222,35 +237,72 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
     if (!notice || waiting) return;
     const t = setTimeout(() => setNotice(""), 4500);
     return () => clearTimeout(t);
-  }, [notice,waiting]);
+  }, [notice, waiting]);
 
-  useEffect(()=>{
-    if(!waiting || !version) return;
-    const ctrl=new AbortController();
-    let timer:ReturnType<typeof setTimeout>;
-    let attempts=0;
+  useEffect(() => {
+    if (!waiting || !version) return;
+    const ctrl = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let attempts = 0;
     async function check() {
-      if(ctrl.signal.aborted)return;
-      if(document.hidden){timer=setTimeout(check,10000);return;}
+      if (ctrl.signal.aborted) return;
+      if (document.hidden) {
+        timer = setTimeout(check, 10000);
+        return;
+      }
       try {
-        const info=await requestJson<Pick<Refreshed,"syncState"|"version"|"lastSyncAt">&{retryAt?:number}>(api+"/refresh",{signal:ctrl.signal});
-        if(ctrl.signal.aborted) return;
-        if(info.version!==version){clear();await load(true);return;}
-        if(info.syncState==="running" || info.syncState==="queued"){
-          setNotice(info.syncState==="queued"?"已排队，新邮件会自动显示":"正在查新");
-          timer=setTimeout(check,Math.min(30000,4000*(++attempts)));
+        const info = await requestJson<
+          Pick<Refreshed, "syncState" | "version" | "lastSyncAt"> & {
+            retryAt?: number;
+            serverTime: number;
+            waitingForWorker?: boolean;
+          }
+        >(api + "/refresh", { signal: ctrl.signal });
+        if (ctrl.signal.aborted) return;
+        if (info.version !== version) {
+          clear();
+          await load(true);
+          return;
+        }
+        if (info.syncState === "running" || info.syncState === "queued") {
+          setNotice(
+            info.waitingForWorker
+              ? "查新服务暂未连接，恢复后将继续"
+              : info.retryAt && info.retryAt > info.serverTime
+                ? "邮箱服务要求稍候，稍后将自动重试"
+                : info.syncState === "queued"
+                  ? "已排队，新邮件会自动显示"
+                  : "正在查新",
+          );
+          timer = setTimeout(check, Math.min(30000, 4000 * ++attempts));
           return;
         }
         setWaiting(false);
-        if(info.retryAt) setCooldown(t=>Math.max(t,info.retryAt!));
-        setNotice(info.syncState==="paused"?"暂时无法查新，请联系分享人":
-          info.syncState==="cooling"?"邮箱服务要求稍候，将自动重试":info.syncState==="done"?"查新完成":"已刷新列表");
+        if (info.retryAt)
+          setCooldown((t) => Math.max(t, Date.now() + info.retryAt! - info.serverTime));
+        setNotice(
+          info.syncState === "paused"
+            ? "暂时无法查新，请联系分享人"
+            : info.syncState === "cooling"
+              ? "邮箱服务要求稍候，将自动重试"
+              : info.syncState === "done"
+                ? "查新完成"
+                : "已刷新列表",
+        );
         await load(true);
-      }catch(e){if(!ctrl.signal.aborted){setWaiting(false);fail(e);}}
+      } catch (e) {
+        if (!ctrl.signal.aborted) {
+          setWaiting(false);
+          fail(e);
+        }
+      }
     }
-    timer=setTimeout(check,3500);
-    return ()=>{ctrl.abort();clearTimeout(timer);};
-  },[waiting,api,version,clear,load,fail]);
+    timer = setTimeout(check, 3500);
+    return () => {
+      ctrl.abort();
+      clearTimeout(timer);
+    };
+  }, [waiting, api, version, clear, load, fail]);
 
   async function refresh() {
     if (!data || refreshing || waiting || cooldown > Date.now()) return;
@@ -260,7 +312,12 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
     setNotice("");
     setFailure(undefined);
     try {
-      const next = await sendJson<Refreshed>(api + "/refresh?summary=1", undefined, "POST", ctrl.signal);
+      const next = await sendJson<Refreshed>(
+        api + "/refresh?summary=1",
+        undefined,
+        "POST",
+        ctrl.signal,
+      );
       if (ctrl.signal.aborted) return;
       if (next.version !== data.rule.version) {
         clear();
@@ -274,9 +331,17 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
           ? { ...prev, serverTime: next.serverTime, emails: next.emails }
           : prev,
       );
-      setWaiting(next.syncState==="queued" || next.syncState==="running");
-      setNotice(({queued:"已排队，新邮件会自动显示",running:"正在查新",local:"已刷新列表，来信会自动显示",
-        cooling:"正在冷却，请稍后再查",paused:"暂时无法查新，请联系分享人",done:"查新完成"})[next.syncState]);
+      setWaiting(next.syncState === "queued" || next.syncState === "running");
+      setNotice(
+        {
+          queued: "已排队，新邮件会自动显示",
+          running: "正在查新",
+          local: "已刷新列表，来信会自动显示",
+          cooling: "正在冷却，请稍后再查",
+          paused: "暂时无法查新，请联系分享人",
+          done: "查新完成",
+        }[next.syncState],
+      );
     } catch (e) {
       if (!ctrl.signal.aborted) fail(e);
     } finally {
@@ -287,5 +352,19 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
     await sendJson(api + "/unlock", { passcode });
     await load();
   }
-  return { api, data, connected, refreshing, refresh, cooldown, unlock, notice, load, failure, waiting,offline,checked };
+  return {
+    api,
+    data,
+    connected,
+    refreshing,
+    refresh,
+    cooldown,
+    unlock,
+    notice,
+    load,
+    failure,
+    waiting,
+    offline,
+    checked,
+  };
 }

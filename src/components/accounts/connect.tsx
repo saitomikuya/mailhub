@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useDiscardGuard } from "../confirm-dialog";
 import { BookOpen, ChevronRight, Cloud, ExternalLink, FileUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { messageOf, sendJson } from "@/lib/client";
@@ -39,114 +41,176 @@ export function ConnectMailbox({
 }) {
   const [busy, setBusy] = useState(false);
   const adding = kind === "forward" || kind === "imap" || kind === "cf";
-  const back = () => setKind("choose");
+  const [dirty, setDirty] = useState(false);
+  const next = useRef<() => void>(close);
+  const router = useRouter();
+  const guard = useDiscardGuard(dirty, () => {
+    setDirty(false);
+    next.current();
+  });
+  const leave = (fn: () => void) => {
+    next.current = fn;
+    guard.requestClose();
+  };
+  const back = () => leave(() => setKind("choose"));
   const title = reauth
     ? "重新授权"
     : kind === "choose"
       ? "添加邮箱"
       : providers.find(([k]) => k === kind)![1];
   return (
-    <Modal
-      title={title}
-      busy={busy}
-      onClose={close}
-      dismiss={!adding}
-      footer={
-        kind === "choose" ? null : (
-          <>
-            <button
-              type="button"
-              className="btn btn-plain mr-auto"
-              disabled={busy}
-              onClick={reauth ? close : back}
-            >
-              {reauth ? "取消" : "更换方式"}
-            </button>
-            {adding ? (
+    <>
+      <Modal
+        title={title}
+        busy={busy}
+        onClose={() => leave(close)}
+        dismiss={!adding}
+        footer={
+          kind === "choose" ? null : (
+            <>
               <button
-                form={kind === "cf" ? "new-cf-domain" : "new-mailbox"}
-                className="btn btn-primary"
+                type="button"
+                className="btn btn-plain mr-auto"
                 disabled={busy}
+                onClick={reauth ? close : back}
               >
-                {busy && <Spinner />}
-                {busy
-                  ? "正在添加"
-                  : kind === "cf"
-                    ? "添加域名"
-                    : kind === "forward"
-                      ? "添加转发地址"
-                      : "添加邮箱"}
+                {reauth ? "取消" : "更换方式"}
               </button>
-            ) : kind === "gmail" || kind === "outlook" ? (
-              <ConnectOAuth kind={kind} data={data} reauth={reauth} />
-            ) : (
-              <button className="btn btn-primary" onClick={close}>
-                完成
+              {adding ? (
+                <button
+                  form={kind === "cf" ? "new-cf-domain" : "new-mailbox"}
+                  className="btn btn-primary"
+                  disabled={busy}
+                >
+                  {busy && <Spinner />}
+                  {busy
+                    ? "正在添加"
+                    : kind === "cf"
+                      ? "添加域名"
+                      : kind === "forward"
+                        ? "添加转发地址"
+                        : "添加邮箱"}
+                </button>
+              ) : kind === "gmail" || kind === "outlook" ? (
+                <ConnectOAuth kind={kind} data={data} reauth={reauth} />
+              ) : (
+                <button className="btn btn-primary" onClick={close}>
+                  完成
+                </button>
+              )}
+            </>
+          )
+        }
+        bodyClass={kind === "choose" ? "p-3 sm:p-3" : undefined}
+      >
+        {kind === "choose" && (
+          <div className="space-y-3 p-1">
+            {[
+              { label: "直连自动同步", keys: ["gmail", "outlook", "imap"] as const },
+              { label: "域名与转发收信", keys: ["cf", "forward"] as const },
+            ].map((section) => (
+              <div key={section.label}>
+                <div className="px-3 pb-1 pt-1 text-[11px] font-medium text-quiet">
+                  {section.label}
+                </div>
+                {providers
+                  .filter(([key]) => (section.keys as readonly string[]).includes(key))
+                  .map(([key, name, desc]) => {
+                    const needsSetup =
+                      (key === "gmail" && !data.oauthConfigured.gmail) ||
+                      (key === "outlook" && !data.oauthConfigured.outlook) ||
+                      ((key === "cf" || key === "forward") && !data.webhookConfigured);
+                    return (
+                      <button
+                        type="button"
+                        key={key}
+                        className="flex w-full items-center gap-3.5 rounded-xl px-3 py-2.5 text-left hover:bg-slate-50 sm:py-3"
+                        onClick={() => setKind(key)}
+                      >
+                        {key === "cf" ? (
+                          <span
+                            className={cn(
+                              "grid size-10 shrink-0 place-items-center rounded-xl",
+                              key === "cf"
+                                ? "bg-orange-50 text-orange-600"
+                                : "bg-slate-100 text-slate-600",
+                            )}
+                          >
+                            {key === "cf" ? (
+                              <Cloud className="size-5" />
+                            ) : (
+                              <FileUp className="size-5" />
+                            )}
+                          </span>
+                        ) : (
+                          <ProviderIcon provider={key} className="size-10 rounded-xl" />
+                        )}
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex items-center gap-2">
+                            <strong className="text-sm font-semibold">{name}</strong>
+                            {needsSetup && (
+                              <span className="tag tag-warn px-1.5 py-0 text-[10px]">需先配置</span>
+                            )}
+                          </span>
+                          <span className="text-xs text-quiet">{desc}</span>
+                        </span>
+                        <ChevronRight className="size-4 text-slate-400" />
+                      </button>
+                    );
+                  })}
+              </div>
+            ))}
+            <details className="fold">
+              <summary>批量导入</summary>
+              <button type="button" className="btn w-full" onClick={() => setKind("import")}>
+                <FileUp />从 CSV 或 JSON 导入
               </button>
-            )}
-          </>
-        )
-      }
-      bodyClass={kind === "choose" ? "p-3 sm:p-3" : undefined}
-    >
-      {kind === "choose" && (
-        <div className="space-y-3 p-1">
-          {[
-            { label: "直连自动同步", keys: ["gmail", "outlook", "imap"] as const },
-            { label: "域名与转发收信", keys: ["cf", "forward"] as const },
-            { label: "批量迁移", keys: ["import"] as const },
-          ].map((section) => (
-            <div key={section.label}>
-              <div className="px-3 pb-1 pt-1 text-[11px] font-medium text-quiet">{section.label}</div>
-              {providers
-                .filter(([key]) => (section.keys as readonly string[]).includes(key))
-                .map(([key, name, desc]) => {
-                  const needsSetup =
-                    (key === "gmail" && !data.oauthConfigured.gmail) ||
-                    (key === "outlook" && !data.oauthConfigured.outlook) ||
-                    ((key === "cf" || key === "forward") && !data.webhookConfigured);
-                  return (
-                    <button
-                      type="button"
-                      key={key}
-                      className="flex w-full items-center gap-3.5 rounded-xl px-3 py-2.5 text-left hover:bg-slate-50 sm:py-3"
-                      onClick={() => setKind(key)}
-                    >
-                      {key === "cf" || key === "import" ? (
-                        <span
-                          className={cn(
-                            "grid size-10 shrink-0 place-items-center rounded-xl",
-                            key === "cf" ? "bg-orange-50 text-orange-600" : "bg-slate-100 text-slate-600",
-                          )}
-                        >
-                          {key === "cf" ? <Cloud className="size-5" /> : <FileUp className="size-5" />}
-                        </span>
-                      ) : (
-                        <ProviderIcon provider={key} className="size-10 rounded-xl" />
-                      )}
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="flex items-center gap-2">
-                          <strong className="text-sm font-semibold">{name}</strong>
-                          {needsSetup && <span className="tag tag-warn px-1.5 py-0 text-[10px]">需先配置</span>}
-                        </span>
-                        <span className="text-xs text-quiet">{desc}</span>
-                      </span>
-                      <ChevronRight className="size-4 text-slate-400" />
-                    </button>
-                  );
-                })}
-            </div>
-          ))}
+            </details>
+          </div>
+        )}
+        {(kind === "gmail" || kind === "outlook") && (
+          <ConnectOAuth kind={kind} data={data} reauth={reauth} body />
+        )}
+        <div
+          onClickCapture={(event) => {
+            const link = (event.target as HTMLElement).closest("a");
+            if (
+              !dirty ||
+              !link ||
+              link.target === "_blank" ||
+              link.origin !== location.origin ||
+              link.pathname !== "/admin/settings"
+            )
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            leave(() => router.push(link.pathname + link.search + link.hash));
+          }}
+        >
+          {kind === "cf" && (
+            <CloudflareDomainForm
+              setDirty={setDirty}
+              data={data}
+              busy={busy}
+              setBusy={setBusy}
+              done={done}
+            />
+          )}
+          {(kind === "forward" || kind === "imap") && (
+            <AddressForm
+              key={kind}
+              setDirty={setDirty}
+              kind={kind}
+              busy={busy}
+              setBusy={setBusy}
+              data={data}
+              done={done}
+            />
+          )}
         </div>
-      )}
-      {(kind === "gmail" || kind === "outlook") && (
-        <ConnectOAuth kind={kind} data={data} reauth={reauth} body />
-      )}
-      {kind === "cf" && <CloudflareDomainForm data={data} busy={busy} setBusy={setBusy} done={done} />}
-      {(kind === "forward" || kind === "imap") && (
-        <AddressForm key={kind} kind={kind} busy={busy} setBusy={setBusy} data={data} done={done} />
-      )}
-    </Modal>
+      </Modal>
+      {guard.dialog}
+    </>
   );
 }
 
@@ -167,7 +231,10 @@ function ConnectOAuth({
   const mismatch = !!base.origin && base.origin !== window.location.origin;
   const ready = base.valid && configured && !mismatch;
   const authorize =
-    "/api/oauth/" + kind + "/start" + (reauth ? "?loginHint=" + encodeURIComponent(reauth.email) : "");
+    "/api/oauth/" +
+    kind +
+    "/start" +
+    (reauth ? "?loginHint=" + encodeURIComponent(reauth.email) : "");
   if (!body) {
     if (ready)
       return (
@@ -183,7 +250,10 @@ function ConnectOAuth({
         </a>
       );
     return (
-      <Link href={"/admin/settings#" + (base.valid ? kind : "site")} className="btn btn-primary">
+      <Link
+        href={"/admin/settings?returnTo=" + kind + "#" + (base.valid ? kind : "site")}
+        className="btn btn-primary"
+      >
         前往设置
       </Link>
     );
@@ -206,17 +276,12 @@ function ConnectOAuth({
                 : "选择要接入的邮箱并同意授权，返回后会自动开始同步。"}
       </p>
       {(mismatch || !base.valid) && (
-        <Link href="/admin/settings#site" className="link">
+        <Link href={"/admin/settings?returnTo=" + kind + "#site"} className="link">
           检查站点设置
         </Link>
       )}
       {!configured && (
-        <a
-          href={SETUP_GUIDE_SECTIONS[kind]}
-          target="_blank"
-          rel="noreferrer"
-          className="link"
-        >
+        <a href={SETUP_GUIDE_SECTIONS[kind]} target="_blank" rel="noreferrer" className="link">
           <BookOpen className="size-4" />
           不知道如何获取凭据？查看配置手册
           <ExternalLink className="size-3.5" />
@@ -309,6 +374,7 @@ export function NameGroup({
 }
 
 function AddressForm({
+  setDirty,
   kind,
   busy,
   setBusy,
@@ -316,6 +382,7 @@ function AddressForm({
   done,
 }: {
   kind: "forward" | "imap";
+  setDirty: (v: boolean) => void;
   busy: boolean;
   setBusy: (v: boolean) => void;
   data: Mailboxes;
@@ -344,6 +411,25 @@ function AddressForm({
   const host = explicitHost ?? inferred;
   const oauthProvider = provider || (preset === "gmail" ? "gmail" : "outlook");
   const forward = kind === "forward";
+  const modified = !!(
+    email ||
+    name ||
+    group ||
+    parent ||
+    explicitHost ||
+    port !== "993" ||
+    !secure ||
+    username ||
+    token ||
+    secret ||
+    clientId ||
+    clientSecret ||
+    tenantId ||
+    provider ||
+    !testFirst ||
+    catchAll
+  );
+  useLayoutEffect(() => setDirty(modified), [setDirty, modified]);
   async function submit() {
     if (busy) return;
     setError("");
@@ -416,7 +502,7 @@ function AddressForm({
           <>
             <ParentSelect accounts={data.accounts} value={parent} setValue={setParent} />
             {!parent && !data.webhookConfigured && (
-              <Link className="link" href="/admin/settings#webhook">
+              <Link className="link" href="/admin/settings?returnTo=forward#webhook">
                 配置 Webhook
               </Link>
             )}
@@ -529,7 +615,11 @@ function AddressForm({
                       onChange={(e) => setClientId(e.target.value)}
                     />
                   </Field>
-                  <SecretField label="Client Secret" value={clientSecret} setValue={setClientSecret} />
+                  <SecretField
+                    label="Client Secret"
+                    value={clientSecret}
+                    setValue={setClientSecret}
+                  />
                   {oauthProvider === "outlook" && (
                     <Field label="Tenant ID">
                       <input
@@ -571,7 +661,8 @@ function AddressForm({
                       checked={secure}
                       onChange={(e) => {
                         setSecure(e.target.checked);
-                        if (["143", "993"].includes(port)) setPort(e.target.checked ? "993" : "143");
+                        if (["143", "993"].includes(port))
+                          setPort(e.target.checked ? "993" : "143");
                       }}
                     />
                     直接使用 TLS
@@ -642,11 +733,13 @@ const CF_WORKER_SNIPPET = `export default {
 };`;
 
 function CloudflareDomainForm({
+  setDirty,
   data,
   busy,
   setBusy,
   done,
 }: {
+  setDirty: (v: boolean) => void;
   data: Mailboxes;
   busy: boolean;
   setBusy: (v: boolean) => void;
@@ -658,6 +751,8 @@ function CloudflareDomainForm({
   const [group, setGroup] = useState("Cloudflare 域名");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
+  const modified = !!(domainInput || name || notes || group !== "Cloudflare 域名");
+  useLayoutEffect(() => setDirty(modified), [setDirty, modified]);
   const normalized = normalizeCloudflareDomain(domainInput);
   const valid = !domainInput.trim() || isValidDomainName(normalized);
 
@@ -688,6 +783,11 @@ function CloudflareDomainForm({
 
   return (
     <div className="space-y-5">
+      {!data.webhookConfigured && (
+        <Link className="link" href="/admin/settings?returnTo=cf#webhook">
+          先配置接收邮件的 Webhook
+        </Link>
+      )}
       <form
         id="new-cf-domain"
         onSubmit={(e) => {
@@ -749,14 +849,17 @@ function CloudflareDomainForm({
         <summary>查看 Cloudflare Worker 配置说明与代码</summary>
         <div className="space-y-4 pt-1 text-sm leading-6 text-slate-700">
           <p>
-            在 Cloudflare Email Routing 创建 Email Worker 并粘贴下方代码，再将目标域名收件规则（如 Catch-All）指向该 Worker。
+            在 Cloudflare Email Routing 创建 Email Worker 并粘贴下方代码，再将目标域名收件规则（如
+            Catch-All）指向该 Worker。
           </p>
           <div className="rounded-xl bg-slate-50 p-4 text-xs">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <code>MAILHUB_WEBHOOK_URL</code>
               <CopyButton value={data.cloudflareWebhookUrl} label="复制地址" size="xs" />
             </div>
-            <code className="block break-anywhere leading-5 text-quiet">{data.cloudflareWebhookUrl}</code>
+            <code className="block break-anywhere leading-5 text-quiet">
+              {data.cloudflareWebhookUrl}
+            </code>
             <div className="mb-1 mt-5 flex flex-wrap items-center gap-2">
               <code>INBOUND_WEBHOOK_SECRET</code>
               {data.webhookConfigured ? (
@@ -767,7 +870,7 @@ function CloudflareDomainForm({
             </div>
             <p className="hint">在 Worker 中添加同名机密，使用 MailHub 的 Webhook 密钥。</p>
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-              <Link href="/admin/settings#webhook" className="link">
+              <Link href="/admin/settings?returnTo=cf#webhook" className="link">
                 密钥与连接测试
                 <ChevronRight className="size-3.5" />
               </Link>
@@ -783,7 +886,12 @@ function CloudflareDomainForm({
               </a>
             </div>
           </div>
-          <CopyButton label="复制 Worker 代码" size="md" variant="primary" value={CF_WORKER_SNIPPET} />
+          <CopyButton
+            label="复制 Worker 代码"
+            size="md"
+            variant="primary"
+            value={CF_WORKER_SNIPPET}
+          />
           <pre className="custom-scrollbar max-h-60 overflow-auto rounded-lg bg-slate-900 p-3 text-xs text-slate-100">
             {CF_WORKER_SNIPPET}
           </pre>

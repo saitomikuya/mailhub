@@ -1,4 +1,10 @@
-import type { AccountProvider, ActionLinkConfig, ShareRule, ShareMode, WhitelistConfig } from "@/db/schema";
+import type {
+  AccountProvider,
+  ActionLinkConfig,
+  ShareRule,
+  ShareMode,
+  WhitelistConfig,
+} from "@/db/schema";
 import type { ShareRulePreset } from "@/lib/rules";
 import type { Message } from "../inbox/model";
 
@@ -10,12 +16,27 @@ export type Box = {
   provider?: AccountProvider;
 };
 export type Rule = Omit<ShareRule, "createdAt" | "updatedAt" | "expiresAt" | "passcodeHash"> & {
+  updatedAt: string;
   expiresAt: string | null;
   hasPasscode: boolean;
+  removed?: boolean;
+  review?: boolean;
+  firstEmail?: string | null;
+  liveCount?: number;
   accessCount: number;
   lastAccessAt: string | null;
 };
-export type Shares = { rules: Rule[]; presets: ShareRulePreset[]; appBaseUrl: string };
+export type Shares = {
+  page: number;
+  pageSize: number;
+  total: number;
+  matched: number;
+  accountCount: number;
+  reviewCount: number;
+  rules: Rule[];
+  presets: ShareRulePreset[];
+  appBaseUrl: string;
+};
 export type SourceMail = Pick<
   Message,
   "id" | "subject" | "accountId" | "accountEmail" | "fromAddress" | "fromName" | "extractedData"
@@ -37,7 +58,12 @@ export type Candidate = {
 export type PreviewResult = {
   matched: Candidate[];
   blockedByBlacklist: Candidate[];
-  summary: { scanned: number; matchedTotal: number; matchedWithinWindow: number; blockedTotal: number };
+  summary: {
+    scanned: number;
+    matchedTotal: number;
+    matchedWithinWindow: number;
+    blockedTotal: number;
+  };
 };
 export const actionLabels: Record<string, string> = {
   VIEW: "访问页面",
@@ -96,7 +122,8 @@ export function initialDraft({ rule, preset, source }: EditorSource, boxes: Box[
       rule?.name ??
       preset?.label ??
       (source
-        ? (source.fromName || source.fromAddress.split("@")[0] || "邮件") + (otp ? " 验证码" : " 邮件")
+        ? (source.fromName || source.fromAddress.split("@")[0] || "邮件") +
+          (otp ? " 验证码" : " 邮件")
         : ""),
     description: rule?.description || "",
     mode,
@@ -105,7 +132,8 @@ export function initialDraft({ rule, preset, source }: EditorSource, boxes: Box[
     single: !!singleId,
     senders: list([...(wl?.senderDomains || []), ...(wl?.senderEmails || [])]),
     recipientEmails: list(wl?.recipientEmails),
-    recipientScope: (wl?.recipientScope ?? (rule ? "legacy" : "envelope")) as NonNullable<WhitelistConfig["recipientScope"]> | "legacy",
+    recipientScope: (wl?.recipientScope ?? (rule ? "legacy" : "envelope")) as
+      NonNullable<WhitelistConfig["recipientScope"]> | "legacy",
     subjectKeywords: list(wl?.subjectKeywords),
     subjectRegex: wl?.subjectRegex || "",
     bodyKeywords: list(wl?.bodyKeywords),
@@ -132,7 +160,9 @@ export function initialDraft({ rule, preset, source }: EditorSource, boxes: Box[
     customExtractRegex: rule?.customExtractRegex || "",
     expiresAt: rule?.expiresAt
       ? localDate(rule.expiresAt)
-      : rule ? "" : localDate(Date.now() + (singleId ? 1 : 7) * 86400000),
+      : rule
+        ? ""
+        : localDate(Date.now() + (singleId ? 1 : 7) * 86400000),
     locked: !!rule?.hasPasscode,
     passcode: "",
   };
@@ -145,8 +175,12 @@ export function scopeFor(d: Draft, sourceId?: string) {
     senderDomains: senders
       .filter((x) => !x.includes("@") || x.startsWith("@"))
       .map((x) => x.replace(/^@/, "")),
-    recipientEmails: d.recipientScope === "domain" ? [] : values(d.recipientEmails).map((x) => x.toLowerCase()),
-    recipientScope: d.recipientScope === "legacy" || (d.recipientScope !== "domain" && !d.recipientEmails.trim()) ? undefined : d.recipientScope,
+    recipientEmails:
+      d.recipientScope === "domain" ? [] : values(d.recipientEmails).map((x) => x.toLowerCase()),
+    recipientScope:
+      d.recipientScope === "legacy" || (d.recipientScope !== "domain" && !d.recipientEmails.trim())
+        ? undefined
+        : d.recipientScope,
     subjectKeywords: values(d.subjectKeywords),
     bodyKeywords: values(d.bodyKeywords),
     subjectRegex: d.subjectRegex.trim() || undefined,

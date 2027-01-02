@@ -9,7 +9,7 @@ import { accounts } from "@/db/schema";
 import { publishEvent } from "@/db/pubsub";
 import { requireAdmin } from "@/lib/auth";
 import { issueIntent, matchesIntent } from "@/lib/intent";
-import { decryptJson,encryptJson } from "@/lib/crypto";
+import { decryptJson, encryptJson } from "@/lib/crypto";
 import { handleApiError, jsonError, RequestError } from "@/lib/http";
 import { testImapConnection } from "@/lib/mail/imap";
 import type { ImapCredentials } from "@/lib/mail/types";
@@ -18,11 +18,11 @@ export const dynamic = "force-dynamic";
 
 // A rotated OAuth token never leaves the server. If a worker restarts or the
 // short-lived cache is evicted, a new connection test is required.
-const rotations=new Map<string,string>();
-function rememberRotation(ticket:string,creds:ImapCredentials) {
-  if(rotations.size>=512) rotations.delete(rotations.keys().next().value!);
-  rotations.set(ticket,encryptJson(creds));
-  setTimeout(()=>rotations.delete(ticket),120000).unref();
+const rotations = new Map<string, string>();
+function rememberRotation(ticket: string, creds: ImapCredentials) {
+  if (rotations.size >= 512) rotations.delete(rotations.keys().next().value!);
+  rotations.set(ticket, encryptJson(creds));
+  setTimeout(() => rotations.delete(ticket), 120000).unref();
 }
 
 const importItemSchema = z.object({
@@ -47,13 +47,13 @@ const importItemSchema = z.object({
 const batchSchema = z.object({
   dryRun: z.boolean().default(false),
   testConnections: z.boolean().default(true),
-  proofs:z.array(z.string().max(1024).nullable()).max(100).optional(),
+  proofs: z.array(z.string().max(1024).nullable()).max(100).optional(),
   items: z.array(z.unknown()).min(1, "请填写邮箱数据").max(100, "每次最多导入 100 个邮箱"),
 });
 
 export async function POST(request: Request) {
   try {
-    const {sessionId}=await requireAdmin();
+    const { sessionId } = await requireAdmin();
     const body = await request.json().catch(() => null);
     const parsed = batchSchema.safeParse(body);
     if (!parsed.success) {
@@ -78,7 +78,12 @@ export async function POST(request: Request) {
         ),
       );
     const seen = new Set(existing.map((a) => a.provider + ":" + a.email));
-    type Result = { proof?:string;email: string; status: "ok" | "imported" | "skipped" | "error"; message: string };
+    type Result = {
+      proof?: string;
+      email: string;
+      status: "ok" | "imported" | "skipped" | "error";
+      message: string;
+    };
     const results: Result[] = [];
     let cursor = 0;
     async function one(index: number): Promise<Result> {
@@ -88,7 +93,9 @@ export async function POST(request: Request) {
           email: `第 ${index + 1} 行`,
           status: "error",
           message:
-            valid.error.issues[0]?.path[0] === "email" ? "邮箱地址格式不正确" : "请检查字段名称和类型",
+            valid.error.issues[0]?.path[0] === "email"
+              ? "邮箱地址格式不正确"
+              : "请检查字段名称和类型",
         };
       const item = valid.data;
       const email = item.email.toLowerCase();
@@ -125,7 +132,8 @@ export async function POST(request: Request) {
         if (!host) return error("请填写 IMAP 服务器");
         const authMode = item.authMode ?? (item.refreshToken ? "xoauth2" : "password");
         if (authMode === "password" && !item.password?.trim()) return error("请填写密码或授权码");
-        if (authMode === "xoauth2" && !item.refreshToken?.trim()) return error("请填写 Refresh Token");
+        if (authMode === "xoauth2" && !item.refreshToken?.trim())
+          return error("请填写 Refresh Token");
         const creds: ImapCredentials = {
           type: "imap",
           host,
@@ -143,31 +151,38 @@ export async function POST(request: Request) {
                 refreshToken: item.refreshToken?.trim(),
               }),
         };
-        const proof=proofs?.[index] ?? undefined;
-        const identity=[item,creds];
-        if(testConnections){
-          const direct=!dryRun && matchesIntent("imap-import",sessionId,identity,proof);
-          const cached=!dryRun && proof && matchesIntent("imap-rotated",sessionId,identity,proof)? rotations.get(proof):undefined;
-          if(cached) Object.assign(creds,decryptJson<ImapCredentials>(cached));
-          else if(!direct){
-            const test=await testImapConnection(creds);
-            if(!test.ok) return error(test.error || "连接失败");
-            if(dryRun){
-              const rotated=test.updatedCreds && test.updatedCreds.refreshToken!==creds.refreshToken;
-              const ticket=issueIntent(rotated?"imap-rotated":"imap-import",sessionId,identity);
-              if(rotated) rememberRotation(ticket,test.updatedCreds!);
-              return {email,status:"ok",message:"连接成功",proof:ticket};
+        const proof = proofs?.[index] ?? undefined;
+        const identity = [item, creds];
+        if (testConnections) {
+          const direct = !dryRun && matchesIntent("imap-import", sessionId, identity, proof);
+          const cached =
+            !dryRun && proof && matchesIntent("imap-rotated", sessionId, identity, proof)
+              ? rotations.get(proof)
+              : undefined;
+          if (cached) Object.assign(creds, decryptJson<ImapCredentials>(cached));
+          else if (!direct) {
+            const test = await testImapConnection(creds);
+            if (!test.ok) return error(test.error || "连接失败");
+            if (dryRun) {
+              const rotated = Boolean(test.updatedCreds);
+              const ticket = issueIntent(
+                rotated ? "imap-rotated" : "imap-import",
+                sessionId,
+                identity,
+              );
+              if (rotated) rememberRotation(ticket, test.updatedCreds!);
+              return { email, status: "ok", message: "连接成功", proof: ticket };
             }
-            if(test.updatedCreds) Object.assign(creds,test.updatedCreds);
+            if (test.updatedCreds) Object.assign(creds, test.updatedCreds);
           }
         }
-        if(dryRun) return {email,status:"ok",message:"格式正确"};
+        if (dryRun) return { email, status: "ok", message: "格式正确" };
         const result = await insertMailbox({
           ...common,
           groupName: item.groupName?.trim() || "批量导入",
           credentialsEnc: encryptJson(creds),
         });
-        if(proof) rotations.delete(proof);
+        if (proof) rotations.delete(proof);
         if (!result.created) return skipped;
         await publishEvent("sync_request", { accountId: result.id, force: true });
         return { email, status: "imported", message: "已导入，等待同步" };

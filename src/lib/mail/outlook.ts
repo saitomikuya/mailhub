@@ -137,7 +137,7 @@ export async function refreshOutlookToken(
     body,
     signal: AbortSignal.timeout(20_000),
   });
-  if (res.status===429 || res.status>=500) throw httpError(res,"授权刷新失败");
+  if (res.status === 429 || res.status >= 500) throw httpError(res, "授权刷新失败");
   const data = (await res.json()) as MsTokenResponse;
   if (!res.ok || !data.access_token) {
     throw new Error(data.error || "Outlook token 刷新失败");
@@ -203,12 +203,15 @@ export async function syncOutlookAccount(
       seen.add(item.id);
 
       await beforeRequest("graph");
-      const mimeRes = await fetch(`${GRAPH_BASE}/me/messages/${encodeURIComponent(item.id)}/$value`, {
-        headers: { Authorization: `Bearer ${token.accessToken}` },
-        signal: AbortSignal.timeout(20_000),
-      });
+      const mimeRes = await fetch(
+        `${GRAPH_BASE}/me/messages/${encodeURIComponent(item.id)}/$value`,
+        {
+          headers: { Authorization: `Bearer ${token.accessToken}` },
+          signal: AbortSignal.timeout(20_000),
+        },
+      );
       if (mimeRes.status === 404) continue;
-      if (!mimeRes.ok) throw httpError(mimeRes,"邮件下载失败");
+      if (!mimeRes.ok) throw httpError(mimeRes, "邮件下载失败");
       const rawBuffer = Buffer.from(await mimeRes.arrayBuffer());
       fetched += 1;
       const ingested = await ingestRawEmail({
@@ -225,53 +228,72 @@ export async function syncOutlookAccount(
 
   // Graph mail deltas carry opaque resume links. Keep the initial date boundary
   // until the last page so an old mailbox is not downloaded in full.
-  let url=cursor;
-  let since: number|undefined;
-  let warning: string|undefined;
+  let url = cursor;
+  let since: number | undefined;
+  let warning: string | undefined;
   if (cursor?.startsWith("{")) {
-    const state=JSON.parse(cursor) as {page:string;since:number};
-    url=state.page;
-    since=state.since;
+    const state = JSON.parse(cursor) as { page: string; since: number };
+    url = state.page;
+    since = state.since;
   }
   if (!url) {
-    since=(recovering ? lastSuccess?.getTime() ?? Date.now()-30*86400000 : Date.now()) - (recovering?3600000:60000);
-    if (recovering && !lastSuccess) warning="Outlook 进度已失效，上次成功时间未知。已从最近 30 天开始补收。";
-    url=GRAPH_BASE+"/me/mailFolders/inbox/messages/delta?$select=id,isRead,flag,receivedDateTime&$orderby=receivedDateTime%20desc";
+    since =
+      (recovering ? (lastSuccess?.getTime() ?? Date.now() - 30 * 86400000) : Date.now()) -
+      (recovering ? 3600000 : 60000);
+    if (recovering && !lastSuccess)
+      warning = "Outlook 进度已失效，上次成功时间未知。已从最近 30 天开始补收。";
+    url =
+      GRAPH_BASE +
+      "/me/mailFolders/inbox/messages/delta?$select=id,isRead,flag,receivedDateTime&$orderby=receivedDateTime%20desc";
   }
-  function checkUrl(link:string) {
-    if(new URL(link).origin!=="https://graph.microsoft.com") throw new Error("无效的 Outlook 同步链接");
+  function checkUrl(link: string) {
+    if (new URL(link).origin !== "https://graph.microsoft.com")
+      throw new Error("无效的 Outlook 同步链接");
   }
-  for (let pages=0;pages<10;pages++) {
+  for (let pages = 0; pages < 10; pages++) {
     checkUrl(url);
     await beforeRequest("graph");
-    const res=await fetch(url,{headers:{Authorization:"Bearer "+token.accessToken,Prefer:"odata.maxpagesize=50"},
-      redirect:"error",signal:AbortSignal.timeout(20_000)});
-    if (res.status===410 && cursor && !recovering)
-      return syncOutlookAccount(accountId,updatedCredentials,null,isCatchAll,lastSuccess,true);
-    if (!res.ok) throw httpError(res,"增量同步失败");
-    const data=await res.json() as GraphDeltaResponse;
-    const page=data["@odata.nextLink"];
-    const delta=data["@odata.deltaLink"];
+    const res = await fetch(url, {
+      headers: { Authorization: "Bearer " + token.accessToken, Prefer: "odata.maxpagesize=50" },
+      redirect: "error",
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (res.status === 410 && cursor && !recovering)
+      return syncOutlookAccount(accountId, updatedCredentials, null, isCatchAll, lastSuccess, true);
+    if (!res.ok) throw httpError(res, "增量同步失败");
+    const data = (await res.json()) as GraphDeltaResponse;
+    const page = data["@odata.nextLink"];
+    const delta = data["@odata.deltaLink"];
     if (!page && !delta) throw new Error("Outlook 未返回同步进度，将稍后重试");
     checkUrl(page || delta!);
     if (!pages && !cursor && !recovering) {
       // Take the first delta checkpoint before the cold-start top 50 snapshot.
       await beforeRequest("graph");
-      const top=await fetch(GRAPH_BASE+"/me/mailFolders/inbox/messages?$select=id,isRead,flag&$orderby=receivedDateTime%20desc&$top=50",
-        {headers:{Authorization:"Bearer "+token.accessToken},signal:AbortSignal.timeout(20_000)});
-      if (!top.ok) throw httpError(top,"读取最近邮件失败");
-      const list=await top.json() as GraphDeltaResponse;
+      const top = await fetch(
+        GRAPH_BASE +
+          "/me/mailFolders/inbox/messages?$select=id,isRead,flag&$orderby=receivedDateTime%20desc&$top=50",
+        {
+          headers: { Authorization: "Bearer " + token.accessToken },
+          signal: AbortSignal.timeout(20_000),
+        },
+      );
+      if (!top.ok) throw httpError(top, "读取最近邮件失败");
+      const list = (await top.json()) as GraphDeltaResponse;
       await ingestGraphItems(list.value ?? []);
     }
-    const available=(data.value ?? []).filter(item=>since===undefined || !item.receivedDateTime ||
-      !(Date.parse(item.receivedDateTime)<since));
+    const available = (data.value ?? []).filter(
+      (item) =>
+        since === undefined ||
+        !item.receivedDateTime ||
+        !(Date.parse(item.receivedDateTime) < since),
+    );
     await ingestGraphItems(available);
-    if (!page) return {fetched,inserted,nextCursor:delta!,updatedCredentials,warning};
-    url=page;
-    nextCursor=since===undefined ? page : JSON.stringify({page,since});
+    if (!page) return { fetched, inserted, nextCursor: delta!, updatedCredentials, warning };
+    url = page;
+    nextCursor = since === undefined ? page : JSON.stringify({ page, since });
     if (fetched || !cursor) break;
   }
-  return {fetched,inserted,nextCursor,updatedCredentials,warning,hasMore:true};
+  return { fetched, inserted, nextCursor, updatedCredentials, warning, hasMore: true };
 }
 
 export async function updateOutlookFlags(
@@ -287,7 +309,8 @@ export async function updateOutlookFlags(
     expiresAt: token.expiresAt,
   };
 
-  if (token.refreshToken!==creds.refreshToken || token.accessToken!==creds.accessToken) await persistToken(updated);
+  if (token.refreshToken !== creds.refreshToken || token.accessToken !== creds.accessToken)
+    await persistToken(updated);
   if (patch.isDeleted) {
     await beforeRequest("graph");
     const res = await fetch(`${GRAPH_BASE}/me/messages/${encodeURIComponent(remoteId)}`, {
@@ -296,7 +319,7 @@ export async function updateOutlookFlags(
       signal: AbortSignal.timeout(20_000),
     });
     if (!res.ok && res.status !== 404) {
-      throw httpError(res,"删除失败");
+      throw httpError(res, "删除失败");
     }
     return updated;
   }
@@ -319,7 +342,7 @@ export async function updateOutlookFlags(
       signal: AbortSignal.timeout(20_000),
     });
     if (!res.ok) {
-      throw httpError(res,"写回失败");
+      throw httpError(res, "写回失败");
     }
   }
 

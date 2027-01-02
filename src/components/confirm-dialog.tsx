@@ -84,15 +84,20 @@ export function useDiscardGuard(dirty: boolean, close: () => void) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
   return {
-    requestClose: () => dirty ? setAsking(true) : close(),
-    dialog: asking && <ConfirmDialog
-      open
-      title="放弃未保存的修改？"
-      description="关闭后，这次修改将丢失。"
-      cancelText="继续编辑"
-      confirmText="放弃修改"
-      onCancel={() => setAsking(false)}
-      onConfirm={() => { setAsking(false); close(); }}
-    />,
+    requestClose: () => (dirty ? setAsking(true) : close()),
+    dialog: asking && (
+      <ConfirmDialog
+        open
+        title="放弃未保存的修改？"
+        description="关闭后，这次修改将丢失。"
+        cancelText="继续编辑"
+        confirmText="放弃修改"
+        onCancel={() => setAsking(false)}
+        onConfirm={() => {
+          setAsking(false);
+          close();
+        }}
+      />
+    ),
   };
 }

@@ -7,8 +7,8 @@ CREATE INDEX IF NOT EXISTS emails_delivery_page_idx
 CREATE INDEX IF NOT EXISTS emails_envelope_page_idx
   ON emails (account_id, lower(trim(envelope_to)), received_at DESC, id DESC)
   WHERE is_deleted = false;
-CREATE INDEX IF NOT EXISTS emails_otp_page_idx
-  ON emails (received_at DESC, id DESC) WHERE is_deleted = false AND (
+CREATE INDEX IF NOT EXISTS emails_otp_covering_idx
+  ON emails (received_at DESC, id DESC) INCLUDE(is_read) WHERE is_deleted = false AND (
     jsonb_array_length(coalesce(extracted_data->'codes','[]'::jsonb)) > 0 OR
     jsonb_array_length(coalesce(extracted_data->'actionLinks','[]'::jsonb)) > 0);
 CREATE INDEX IF NOT EXISTS share_rules_accounts_idx ON share_rules USING gin (account_ids);

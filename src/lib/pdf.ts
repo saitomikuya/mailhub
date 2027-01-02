@@ -112,7 +112,10 @@ export function buildEmailPdfHtml(input: {
   const rawHtml = (input.htmlBodySanitized ?? "").trim();
 
   const bodyHtml = rawHtml
-    ? sanitizeEmailHtml(rawHtml, { cidMap, blockRemoteImages: true }).replace(/ data-blocked-src="[^"]*"/g, "")
+    ? sanitizeEmailHtml(rawHtml, { cidMap, blockRemoteImages: true }).replace(
+        / data-blocked-src="[^"]*"/g,
+        "",
+      )
     : `<pre style="white-space:pre-wrap;font-family:inherit;margin:0;">${escapeHtml(
         input.textBody || "(无正文内容)",
       )}</pre>`;

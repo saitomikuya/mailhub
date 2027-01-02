@@ -85,7 +85,8 @@ export const SHARE_RULE_PRESETS: ShareRulePreset[] = [
   {
     id: "netflix-otp",
     label: "Netflix 验证码 / 获取代码",
-    description: "仅展示 Netflix 验证码和「获取代码」按钮，禁止查看邮件原文，自动屏蔽更改密码等敏感链接",
+    description:
+      "仅展示 Netflix 验证码和「获取代码」按钮，禁止查看邮件原文，自动屏蔽更改密码等敏感链接",
     mode: "OTP",
     whitelistConfig: {
       senderDomains: ["account.netflix.com", "netflix.com"],
@@ -112,7 +113,15 @@ export const SHARE_RULE_PRESETS: ShareRulePreset[] = [
     allowActionLinks: true,
     actionLinkConfig: {
       labelKeywords: ["获取代码", "取得代碼", "Get Code"],
-      excludeKeywords: ["更改密码", "重设密码", "重置密码", "注销", "password", "loginhelp", "help"],
+      excludeKeywords: [
+        "更改密码",
+        "重设密码",
+        "重置密码",
+        "注销",
+        "password",
+        "loginhelp",
+        "help",
+      ],
       blockSensitiveLinks: true,
       maxLinks: 1,
     },
@@ -296,7 +305,9 @@ export function evaluateEmailAgainstRule(
 
   // 2. Time window check
   const receivedMs =
-    email.receivedAt instanceof Date ? email.receivedAt.getTime() : new Date(email.receivedAt).getTime();
+    email.receivedAt instanceof Date
+      ? email.receivedAt.getTime()
+      : new Date(email.receivedAt).getTime();
   if (!options.ignoreTimeWindow && rule.timeWindowMinutes && rule.timeWindowMinutes > 0) {
     const cutoffMs = now.getTime() - rule.timeWindowMinutes * 60_000;
     if (!Number.isFinite(receivedMs) || receivedMs < cutoffMs) {
@@ -330,7 +341,7 @@ export function evaluateEmailAgainstRule(
     const actualRecipients = new Set<string>();
     const env = (email.envelopeTo ?? "").trim().toLowerCase();
     if (env) actualRecipients.add(env);
-    for (const addr of wl.recipientScope === "envelope" ? [] : email.toAddresses ?? []) {
+    for (const addr of wl.recipientScope === "envelope" ? [] : (email.toAddresses ?? [])) {
       const clean = addr.trim().toLowerCase();
       if (clean) actualRecipients.add(clean);
     }

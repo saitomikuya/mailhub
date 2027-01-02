@@ -110,7 +110,11 @@ export function MessageReader({
                 </IconButton>
               </div>
             )}
-            <Link aria-label="分享" className="reader-share btn btn-sm gap-1.5" href={"/admin/shares?fromEmailId=" + view.id}>
+            <Link
+              aria-label="分享"
+              className="reader-share btn btn-sm gap-1.5"
+              href={"/admin/shares?fromEmailId=" + view.id}
+            >
               <Share2 />
               <span>分享</span>
             </Link>
@@ -148,8 +152,14 @@ export function MessageReader({
                     {text ? "显示 HTML" : "显示纯文本"}
                   </button>
                 )}
-                <button className="small-reader-delete text-red-700" type="button" disabled={busy} onClick={remove}>
-                  <Trash2 />删除邮件
+                <button
+                  className="small-reader-delete text-red-700"
+                  type="button"
+                  disabled={busy}
+                  onClick={remove}
+                >
+                  <Trash2 />
+                  删除邮件
                 </button>
               </Menu>
             )}
@@ -201,7 +211,12 @@ export function MessageReader({
                     disabled={!email}
                   >
                     <span className="truncate">发至 {headerRecipient}</span>
-                    {email && (meta ? <ChevronUp className="size-3.5 shrink-0" /> : <ChevronDown className="size-3.5 shrink-0" />)}
+                    {email &&
+                      (meta ? (
+                        <ChevronUp className="size-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="size-3.5 shrink-0" />
+                      ))}
                   </button>
                   {isCf && headerRecipient && (
                     <CopyButton
@@ -245,7 +260,9 @@ export function MessageReader({
                     className="max-w-full bg-white text-accent ring-1 ring-[#dce6ff]"
                   >
                     <span className="text-xs">{c.label}</span>
-                    <strong className="truncate font-mono text-[19px] tracking-wider">{c.code}</strong>
+                    <strong className="truncate font-mono text-[19px] tracking-wider">
+                      {c.code}
+                    </strong>
                   </CopyButton>
                 ))}
                 {data.actionLinks.map((a) => (
@@ -262,9 +279,16 @@ export function MessageReader({
                 ))}
                 {summary && (
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-quiet">
-                    {summary.amount && <strong className="text-base text-ink">{summary.amount}</strong>}
+                    {summary.amount && (
+                      <strong className="text-base text-ink">{summary.amount}</strong>
+                    )}
                     {summary.orderId && (
-                      <CopyButton size="xs" label="复制订单号" variant="ghost" value={summary.orderId}>
+                      <CopyButton
+                        size="xs"
+                        label="复制订单号"
+                        variant="ghost"
+                        value={summary.orderId}
+                      >
                         订单号 {summary.orderId}
                       </CopyButton>
                     )}
@@ -305,7 +329,8 @@ export function MessageReader({
                   {email.textBody || "（无正文）"}
                 </div>
               ) : (
-                <SandboxedHtmlFrame key={email.id}
+                <SandboxedHtmlFrame
+                  key={email.id}
                   html={email.htmlBodySanitized}
                   textFallback={email.textBody}
                   minHeight={200}

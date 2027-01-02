@@ -70,7 +70,8 @@ export function MessageRow({
   const subject = item.subject || "（无主题）";
   const code = item.extractedData?.codes?.[0]?.code;
   const actionLink = !code ? item.extractedData?.actionLinks?.[0] : undefined;
-  const receiptAmount = !code && !actionLink ? item.extractedData?.receiptSummary?.amount : undefined;
+  const receiptAmount =
+    !code && !actionLink ? item.extractedData?.receiptSummary?.amount : undefined;
   const actionLabel = actionLink?.label
     ? actionLink.label.length > 8
       ? actionLink.kind === "household"
@@ -85,10 +86,16 @@ export function MessageRow({
   const account = isCf
     ? actualRecipient || item.accountDisplayName || item.accountEmail
     : item.accountDisplayName || item.accountEmail;
-  const accountTitle = isCf && actualRecipient ? `${actualRecipient} (${item.accountEmail})` : item.accountEmail;
+  const accountTitle =
+    isCf && actualRecipient ? `${actualRecipient} (${item.accountEmail})` : item.accountEmail;
   return (
     <div
-      className={cn("mail-row", active && "reading", !item.isRead && "unread", checked && "selected")}
+      className={cn(
+        "mail-row",
+        active && "reading",
+        !item.isRead && "unread",
+        checked && "selected",
+      )}
       data-message={item.id}
       data-sensitive=""
     >
@@ -107,7 +114,9 @@ export function MessageRow({
         className="message-link"
         onClick={onOpen}
         disabled={disabled}
-        onPointerEnter={e => { if (e.pointerType === "mouse") schedulePreview(); }}
+        onPointerEnter={(e) => {
+          if (e.pointerType === "mouse") schedulePreview();
+        }}
         onPointerLeave={cancelPreview}
         onPointerDown={cancelPreview}
         onFocus={schedulePreview}
@@ -126,12 +135,18 @@ export function MessageRow({
         <span className="mail-account" title={accountTitle}>
           {account}
         </span>
-        <time dateTime={item.receivedAt} title={formatDateTime(item.receivedAt)} suppressHydrationWarning>
+        <time
+          dateTime={item.receivedAt}
+          title={formatDateTime(item.receivedAt)}
+          suppressHydrationWarning
+        >
           {shortTime(item.receivedAt)}
         </time>
       </button>
       <span className="mail-extras">
-        {item.hasAttachments && <Paperclip aria-label="有附件" className="size-[15px] text-quiet" />}
+        {item.hasAttachments && (
+          <Paperclip aria-label="有附件" className="size-[15px] text-quiet" />
+        )}
         {code ? (
           <CopyButton value={code} label="复制验证码" size="xs" className="code-chip">
             <span className="truncate">{code}</span>
@@ -142,7 +157,10 @@ export function MessageRow({
             <span className="truncate">{actionLabel}</span>
           </span>
         ) : receiptAmount ? (
-          <span className="amount-chip" title={item.extractedData?.receiptSummary?.orderId || receiptAmount}>
+          <span
+            className="amount-chip"
+            title={item.extractedData?.receiptSummary?.orderId || receiptAmount}
+          >
             <span className="truncate">{receiptAmount}</span>
           </span>
         ) : null}

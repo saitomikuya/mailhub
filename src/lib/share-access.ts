@@ -27,7 +27,12 @@ export async function findActiveRule(token: string): Promise<ShareRule | null> {
 
 export async function unlockRule(rule: ShareRule, request: Request) {
   const expires = Math.min(Date.now() + SESSION_DURATION, rule.expiresAt?.valueOf() ?? Infinity);
-  const ticket: Ticket = { id: rule.id, token: rule.token, version: rule.updatedAt.valueOf(), expires };
+  const ticket: Ticket = {
+    id: rule.id,
+    token: rule.token,
+    version: rule.updatedAt.valueOf(),
+    expires,
+  };
   (await cookies()).set(COOKIE, encryptJson(ticket), {
     path: "/api/public/" + rule.token,
     httpOnly: true,
@@ -38,7 +43,7 @@ export async function unlockRule(rule: ShareRule, request: Request) {
 }
 
 export async function accessDeadline(rule: ShareRule) {
-  const {token} = rule;
+  const { token } = rule;
   if (!rule.passcodeHash) return rule.expiresAt?.valueOf() ?? Infinity;
   const raw = (await cookies()).get(COOKIE)?.value;
   if (raw) {

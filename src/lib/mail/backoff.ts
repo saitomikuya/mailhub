@@ -11,7 +11,6 @@ export interface SyncSchedulableAccount {
 
 const TRANSIENT_ERROR_BACKOFF_MS = 2 * 60_000;
 
-
 const PERMANENT_AUTH_ERROR_RE =
   /insufficient permission|权限不足|invalid_grant|unauthorized_client|authenticationfailed|invalid credentials|invalid_client|aadsts(?:700082|70043|50173)|token.*过期|已失效/i;
 
@@ -29,11 +28,9 @@ export function isTransientNetworkError(message?: string | null): boolean {
   return TRANSIENT_NETWORK_ERROR_RE.test(message);
 }
 
-export function isAccountDueForSync(
-  acc: SyncSchedulableAccount,
-  nowMs = Date.now(),
-): boolean {
-  if (acc.status === "paused" || acc.authBlocked || isPermanentAuthError(acc.lastError)) return false;
+export function isAccountDueForSync(acc: SyncSchedulableAccount, nowMs = Date.now()): boolean {
+  if (acc.status === "paused" || acc.authBlocked || isPermanentAuthError(acc.lastError))
+    return false;
   if (acc.retryAt) return acc.retryAt.getTime() <= nowMs;
   if (acc.syncDueAt) return acc.syncDueAt.getTime() <= nowMs;
 

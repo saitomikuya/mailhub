@@ -15,13 +15,17 @@ type Context = { params: Promise<{ id: string }> };
 async function getImap(id: string) {
   if (!isValidUuid(id)) throw new RequestError("无效的邮箱");
   const [box] = await getDb()
-    .select({ credentials: accounts.credentialsEnc, status: accounts.status })
+    .select({
+      credentials: accounts.credentialsEnc,
+      status: accounts.status,
+      retryAt: accounts.retryAt,
+    })
     .from(accounts)
     .where(and(eq(accounts.id, id), eq(accounts.provider, "imap")));
   if (!box?.credentials) throw new RequestError("未找到 IMAP 邮箱", 404);
   const creds = decryptJson<ImapCredentials>(box.credentials);
   if (creds.type !== "imap") throw new RequestError("邮箱凭据无效");
-  return { creds, encrypted: box.credentials, status: box.status };
+  return { creds, encrypted: box.credentials, status: box.status, retryAt: box.retryAt };
 }
 
 export async function GET(_request: Request, context: Context) {
@@ -47,26 +51,45 @@ export async function POST(request: Request, context: Context) {
       .strict()
       .safeParse(await request.json().catch(() => null));
     if (!body.success) return jsonError("请填写新的授权信息");
-    const changed = await withAccountLock(id, async () => {
-      const { creds, encrypted, status } = await getImap(id);
-      if (creds.authMode === "password") creds.password = body.data.secret;
-      else creds.refreshToken = body.data.secret.trim();
-      const test = await testImapConnection(creds);
-      if (!test.ok) throw new RequestError("连接验证失败，请检查授权信息。原凭据已保留。");
-      const result = await getDb()
-        .update(accounts)
-        .set({
-          credentialsEnc: encryptJson(test.updatedCreds ?? creds),
-          status: status === "paused" ? "paused" : "active",
-          lastError: null, authBlocked:false,syncFailures:0, retryAt:null,syncDueAt:new Date(),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(eq(accounts.id, id), eq(accounts.credentialsEnc, encrypted), eq(accounts.status, status)),
-        );
-      if (!result.rowCount) throw new RequestError("邮箱状态已更新，请刷新后重试", 409);
-      return { paused: status === "paused" };
-    });
+    const changed = await withAccountLock(
+      id,
+      async () => {
+        const { creds, encrypted, status, retryAt } = await getImap(id);
+        if (retryAt && retryAt.getTime() > Date.now())
+          throw new RequestError("邮箱服务正在冷却，请稍后再验证", 429);
+        if (creds.authMode === "password") creds.password = body.data.secret;
+        else {
+          creds.refreshToken = body.data.secret.trim();
+          // A cached access token validates the old secret, not the replacement.
+          delete creds.accessToken;
+          delete creds.expiresAt;
+        }
+        const test = await testImapConnection(creds);
+        if (!test.ok) throw new RequestError("连接验证失败，请检查授权信息。原凭据已保留。");
+        const result = await getDb()
+          .update(accounts)
+          .set({
+            credentialsEnc: encryptJson(test.updatedCreds ?? creds),
+            status: status === "paused" ? "paused" : "active",
+            lastError: null,
+            authBlocked: false,
+            syncFailures: 0,
+            retryAt: null,
+            syncDueAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(accounts.id, id),
+              eq(accounts.credentialsEnc, encrypted),
+              eq(accounts.status, status),
+            ),
+          );
+        if (!result.rowCount) throw new RequestError("邮箱状态已更新，请刷新后重试", 409);
+        return { paused: status === "paused" };
+      },
+      true,
+    );
     if (!changed) return jsonError("邮箱正在同步，请稍后重试", 409);
     if (!changed.paused) await publishEvent("sync_request", { accountId: id, force: true });
     return NextResponse.json({ ok: true });

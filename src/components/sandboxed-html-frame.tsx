@@ -37,7 +37,9 @@ export function SandboxedHtmlFrame({
   const srcDoc = useMemo(() => {
     const rawHtml = (html ?? "").trim();
     const processed = rawHtml
-      ? allow ? rawHtml : rawHtml.replace(/(<img\b[^>]*?\s)src=(["'])https?:[^"']*\2/gi, "$1")
+      ? allow
+        ? rawHtml
+        : rawHtml.replace(/(<img\b[^>]*?\s)src=(["'])https?:[^"']*\2/gi, "$1")
       : `<pre style="white-space:pre-wrap;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;line-height:1.7;color:#1e293b;margin:0;">${escapePlainText(
           textFallback || "(无正文内容)",
         )}</pre>`;
@@ -193,19 +195,21 @@ export function SandboxedHtmlFrame({
       {external && !allow && (
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-quiet">
           <span>已阻止外部图片，防止追踪阅读记录</span>
-          <button type="button" className="link" onClick={() => setAllowedFor(html)}>本次显示图片</button>
+          <button type="button" className="link" onClick={() => setAllowedFor(html)}>
+            本次显示图片
+          </button>
         </div>
       )}
-    <iframe
-      ref={ref}
-      title="邮件正文预览"
-      sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      referrerPolicy="no-referrer"
-      srcDoc={srcDoc}
-      onLoad={handleLoad}
-      style={{ height }}
-      className={cn("w-full border-0 bg-white block", className)}
-    />
+      <iframe
+        ref={ref}
+        title="邮件正文预览"
+        sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+        referrerPolicy="no-referrer"
+        srcDoc={srcDoc}
+        onLoad={handleLoad}
+        style={{ height }}
+        className={cn("w-full border-0 bg-white block", className)}
+      />
     </>
   );
 }

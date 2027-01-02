@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isAccountDueForSync, isPermanentAuthError, isTransientNetworkError } from "@/lib/mail/backoff";
+import {
+  isAccountDueForSync,
+  isPermanentAuthError,
+  isTransientNetworkError,
+} from "@/lib/mail/backoff";
 
 describe("worker sync scheduling & error backoff", () => {
   const baseNow = new Date("2026-12-27T12:00:00Z").getTime();

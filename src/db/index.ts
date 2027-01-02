@@ -38,7 +38,11 @@ export function getDb(): NodePgDatabase<typeof schema> {
 
 // Session-level locks must not occupy connections needed for the actual queries.
 // This also caps provider concurrency across manual sync, refresh and worker jobs.
-export async function withAccountLock<T>(accountId: string, task: () => Promise<T>, providerTask=false): Promise<T | null> {
+export async function withAccountLock<T>(
+  accountId: string,
+  task: () => Promise<T>,
+  providerTask = false,
+): Promise<T | null> {
   if (!lockPool) {
     lockPool = new Pool({
       connectionString: getDatabaseUrl(),
@@ -50,7 +54,7 @@ export async function withAccountLock<T>(accountId: string, task: () => Promise<
     lockPool.on("error", (err) => console.error("[pg-lock]", err.message));
   }
   const client = await lockPool.connect();
-  let slot: number|undefined;
+  let slot: number | undefined;
   let locked = false;
   let failed = false;
   const onError = () => {
@@ -58,14 +62,17 @@ export async function withAccountLock<T>(accountId: string, task: () => Promise<
   };
   client.on("error", onError);
   try {
-    if(providerTask) {
-      const result=await client.query("select i from generate_series(1,4) i where pg_try_advisory_lock(38117,i) limit 1");
-      slot=result.rows[0]?.i;
-      if(!slot) return null;
+    if (providerTask) {
+      const result = await client.query(
+        "select i from generate_series(1,4) i where pg_try_advisory_lock(38117,i) limit 1",
+      );
+      slot = result.rows[0]?.i;
+      if (!slot) return null;
     }
-    const { rows } = await client.query("select pg_try_advisory_lock(hashtextextended($1, 0)) as ok", [
-      "account:" + accountId,
-    ]);
+    const { rows } = await client.query(
+      "select pg_try_advisory_lock(hashtextextended($1, 0)) as ok",
+      ["account:" + accountId],
+    );
     locked = rows[0].ok;
     if (!locked) return null;
     return await task();
@@ -77,7 +84,10 @@ export async function withAccountLock<T>(accountId: string, task: () => Promise<
           failed = true;
         });
     }
-    if (slot && !failed) await client.query("select pg_advisory_unlock(38117,$1)",[slot]).catch(()=>{failed=true;});
+    if (slot && !failed)
+      await client.query("select pg_advisory_unlock(38117,$1)", [slot]).catch(() => {
+        failed = true;
+      });
     client.off("error", onError);
     client.release(failed);
   }

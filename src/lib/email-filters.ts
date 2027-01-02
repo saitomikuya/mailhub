@@ -23,11 +23,15 @@ function escapeLike(input: string): string {
 }
 
 export function emailWhere(filters: EmailFilters) {
-  const { accountId, group, unreadOnly, starredOnly, hasOtp, hasAttachments, q, recipient } = filters;
+  const { accountId, group, unreadOnly, starredOnly, hasOtp, hasAttachments, q, recipient } =
+    filters;
   const conditions: SQL[] = [eq(emails.isDeleted, false)];
   if (accountId) conditions.push(eq(emails.accountId, accountId));
   if (group) {
-    const ids = getDb().select({ id: accounts.id }).from(accounts).where(eq(accounts.groupName, group));
+    const ids = getDb()
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(eq(accounts.groupName, group));
     conditions.push(inArray(emails.accountId, ids));
   }
   if (unreadOnly) conditions.push(eq(emails.isRead, false));

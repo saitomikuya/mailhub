@@ -114,17 +114,17 @@ export function parseImportText(raw: string): unknown[] {
 }
 
 // Analyze the whole submission before it is split into network batches.
-export function duplicateImportRows(items:unknown[]) {
-  const seen=new Map<string,number>();
-  const duplicates=new Map<number,{email:string;first:number}>();
-  items.forEach((row,i)=>{
-    const item=row as {email?:unknown;provider?:unknown}|null;
-    if(typeof item?.email!=="string" || !item.email.trim()) return;
-    const email=item.email.trim().toLowerCase();
-    const key=String(item.provider??"imap")+":"+email;
-    const first=seen.get(key);
-    if(first===undefined) seen.set(key,i);
-    else duplicates.set(i,{email,first});
+export function duplicateImportRows(items: unknown[]) {
+  const seen = new Map<string, number>();
+  const duplicates = new Map<number, { email: string; first: number }>();
+  items.forEach((row, i) => {
+    const item = row as { email?: unknown; provider?: unknown } | null;
+    if (typeof item?.email !== "string" || !item.email.trim()) return;
+    const email = item.email.trim().toLowerCase();
+    const key = String(item.provider ?? "imap") + ":" + email;
+    const first = seen.get(key);
+    if (first === undefined) seen.set(key, i);
+    else duplicates.set(i, { email, first });
   });
   return duplicates;
 }

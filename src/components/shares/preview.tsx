@@ -23,7 +23,12 @@ export function usePreview(key: string | null) {
     const { signal } = controller;
     const timer = setTimeout(async () => {
       try {
-        const data = await sendJson<PreviewResult>("/api/shares/test", JSON.parse(key), "POST", signal);
+        const data = await sendJson<PreviewResult>(
+          "/api/shares/test",
+          JSON.parse(key),
+          "POST",
+          signal,
+        );
         if (!signal.aborted) setResult({ key, data });
       } catch (e) {
         if (!signal.aborted) setResult({ key, error: messageOf(e) });
@@ -71,7 +76,8 @@ function PreviewRow({
         {email.subject || "（无主题）"}
       </div>
       <div title={email.fromAddress} className="truncate text-quiet">
-        {email.fromAddress}{email.recipient ? " → " + email.recipient : ""}
+        {email.fromAddress}
+        {email.recipient ? " → " + email.recipient : ""}
       </div>
       <div className="text-[11px] tabular-nums text-quiet">{formatDateTime(email.receivedAt)}</div>
       {hasLinks && (
@@ -80,7 +86,9 @@ function PreviewRow({
         </p>
       )}
       {note && (
-        <p className={cn("mt-0.5 break-anywhere", email.reason ? "text-red-700" : "text-amber-800")}>
+        <p
+          className={cn("mt-0.5 break-anywhere", email.reason ? "text-red-700" : "text-amber-800")}
+        >
           {note}
           {email.reason && email.blockedTerm && onExcludeTerm && (
             <button
@@ -165,7 +173,12 @@ export function Preview({
                   className="custom-scrollbar max-h-52 overflow-y-auto"
                 >
                   {hidden.map((email) => (
-                    <PreviewRow key={email.id} email={email} otp={otp} onExcludeTerm={onExcludeTerm} />
+                    <PreviewRow
+                      key={email.id}
+                      email={email}
+                      otp={otp}
+                      onExcludeTerm={onExcludeTerm}
+                    />
                   ))}
                 </div>
               </details>

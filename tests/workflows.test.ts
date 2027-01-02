@@ -102,6 +102,7 @@ describe("share editor and policy", () => {
   });
   it("round-trips disabledDefaultKeywords through draft, payload, and schema", () => {
     const rule: Rule = {
+      updatedAt: "2026-01-01T00:00:00.000Z",
       ...SHARE_RULE_PRESETS[1],
       id,
       name: "Apple",
@@ -157,6 +158,7 @@ describe("share editor and policy", () => {
   it("keeps the original password, exact expiry and exclusion regex on edit", () => {
     const template = SHARE_RULE_PRESETS[0];
     const rule: Rule = {
+      updatedAt: "2026-01-01T00:00:00.000Z",
       ...template,
       id,
       name: "Test",

@@ -219,23 +219,38 @@ describe("share rule evaluation", () => {
       textBody: "1234",
       receivedAt: new Date("2026-12-27T09:55:00Z"),
     };
-    const ccOnly = { ...baseEmail, envelopeTo: "another@moestar.org", toAddresses: ["Netflix@moestar.org"] };
+    const ccOnly = {
+      ...baseEmail,
+      envelopeTo: "another@moestar.org",
+      toAddresses: ["Netflix@moestar.org"],
+    };
     expect(evaluateEmailAgainstRule(ccOnly, cfRule).allowed).toBe(true);
-    const exact = { ...cfRule, whitelistConfig: { ...cfRule.whitelistConfig, recipientScope: "envelope" as const } };
+    const exact = {
+      ...cfRule,
+      whitelistConfig: { ...cfRule.whitelistConfig, recipientScope: "envelope" as const },
+    };
     expect(evaluateEmailAgainstRule(ccOnly, exact).allowed).toBe(false);
     expect(evaluateEmailAgainstRule({ ...ccOnly, envelopeTo: null }, exact).allowed).toBe(false);
-    expect(evaluateEmailAgainstRule({ ...ccOnly, envelopeTo: "netflix@moestar.org" }, exact).allowed).toBe(true);
     expect(
-      evaluateEmailAgainstRule({ ...baseEmail, envelopeTo: "netflix@moestar.org", toAddresses: ["list@other.com"] }, cfRule)
-        .allowed,
+      evaluateEmailAgainstRule({ ...ccOnly, envelopeTo: "netflix@moestar.org" }, exact).allowed,
     ).toBe(true);
     expect(
-      evaluateEmailAgainstRule({ ...baseEmail, envelopeTo: null, toAddresses: ["netflix@moestar.org"] }, cfRule)
-        .allowed,
+      evaluateEmailAgainstRule(
+        { ...baseEmail, envelopeTo: "netflix@moestar.org", toAddresses: ["list@other.com"] },
+        cfRule,
+      ).allowed,
     ).toBe(true);
     expect(
-      evaluateEmailAgainstRule({ ...baseEmail, envelopeTo: "apple@moestar.org", toAddresses: ["apple@moestar.org"] }, cfRule)
-        .allowed,
+      evaluateEmailAgainstRule(
+        { ...baseEmail, envelopeTo: null, toAddresses: ["netflix@moestar.org"] },
+        cfRule,
+      ).allowed,
+    ).toBe(true);
+    expect(
+      evaluateEmailAgainstRule(
+        { ...baseEmail, envelopeTo: "apple@moestar.org", toAddresses: ["apple@moestar.org"] },
+        cfRule,
+      ).allowed,
     ).toBe(false);
     expect(
       evaluateEmailAgainstRule(

@@ -5,7 +5,9 @@ import { once } from "node:events";
 export async function imapFixture() {
   const connections = new Set();
   const changes = [];
-  const logins=[];
+  const logins = [];
+  const arrivals = [];
+  const stats = { peak: 0, greetingDelay: 0, empty: false };
   const raw = [
     "From: Sample <team@example.invalid>",
     "To: fixtures@example.invalid",
@@ -18,11 +20,15 @@ export async function imapFixture() {
   ].join("\r\n");
   const server = net.createServer((socket) => {
     connections.add(socket);
+    arrivals.push(Date.now());
+    stats.peak = Math.max(stats.peak, connections.size);
     socket.on("close", () => connections.delete(socket));
     socket.on("error", () => socket.destroy());
     const line = (s) => socket.write(s + "\r\n");
     const capability = "IMAP4rev1 IDLE MOVE SPECIAL-USE";
-    line("* OK [CAPABILITY " + capability + "] fixture");
+    const greet = () => line("* OK [CAPABILITY " + capability + "] fixture");
+    if (stats.greetingDelay) setTimeout(greet, stats.greetingDelay).unref();
+    else greet();
     let buffer = "",
       idle;
     socket.setEncoding("utf8");
@@ -47,9 +53,10 @@ export async function imapFixture() {
           }
         } else if (op === "LIST" || op === "LSUB") {
           line('* LIST (\\HasNoChildren) "/" "INBOX"');
-          if (!cmd.toUpperCase().endsWith("INBOX")) line('* LIST (\\HasNoChildren \\Trash) "/" "Trash"');
+          if (!cmd.toUpperCase().endsWith("INBOX"))
+            line('* LIST (\\HasNoChildren \\Trash) "/" "Trash"');
         } else if (op === "SELECT" || op === "EXAMINE") {
-          line("* 1 EXISTS");
+          line(stats.empty ? "* 0 EXISTS" : "* 1 EXISTS");
           line("* 0 RECENT");
           line("* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)");
           line("* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted)]");
@@ -69,7 +76,13 @@ export async function imapFixture() {
           socket.end();
           continue;
         }
-        line(tag + " OK " + (op === "SELECT" || op === "EXAMINE" ? "[READ-WRITE] " : "") + op + " done");
+        line(
+          tag +
+            " OK " +
+            (op === "SELECT" || op === "EXAMINE" ? "[READ-WRITE] " : "") +
+            op +
+            " done",
+        );
       }
     });
   });
@@ -77,7 +90,11 @@ export async function imapFixture() {
   await once(server, "listening");
   return {
     port: server.address().port,
-    changes,logins,
+    changes,
+    logins,
+    arrivals,
+    stats,
+    active: () => connections.size,
     close() {
       for (const socket of connections) socket.destroy();
       server.close();

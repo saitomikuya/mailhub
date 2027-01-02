@@ -1,13 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { asc, eq, sql } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { accounts, emails, emailFlagJobs, shareRules } from "@/db/schema";
+import { accounts } from "@/db/schema";
+import { adminAccounts } from "@/lib/admin-lists";
 import { publishEvent } from "@/db/pubsub";
 import { requireAdmin } from "@/lib/auth";
 import { encryptJson } from "@/lib/crypto";
 import { getAppBaseUrl, handleApiError, jsonError } from "@/lib/http";
-import { getInboxAccounts } from "@/lib/inbox-data";
+import { listPage } from "@/lib/admin-lists";
+import { isValidUuid } from "@/lib/http";
+import { getInboxAccounts, getFolderRows } from "@/lib/inbox-data";
 import { insertMailbox } from "@/lib/mail/accounts";
 import { testImapConnection } from "@/lib/mail/imap";
 import {
@@ -64,8 +67,22 @@ export async function GET(request: Request) {
     await requireAdmin();
     const db = getDb();
 
-    if (new URL(request.url).searchParams.get("inbox") === "1") {
-      return NextResponse.json({ accounts: await getInboxAccounts() });
+    const params = new URL(request.url).searchParams;
+    if (params.get("inbox") === "1") {
+      const selected = params.get("selected") ?? "";
+      return NextResponse.json(await getInboxAccounts(isValidUuid(selected) ? selected : ""));
+    }
+    if (params.get("folders") === "1") {
+      return NextResponse.json(
+        await getFolderRows({
+          q: params.get("q") || undefined,
+          group: params.get("group") ?? undefined,
+          ids: params.has("ids")
+            ? params.get("ids")!.split(",").filter(isValidUuid).slice(0, 20)
+            : undefined,
+          page: listPage(params),
+        }),
+      );
     }
     if (new URL(request.url).searchParams.get("compact") === "1") {
       const list = await db
@@ -75,83 +92,29 @@ export async function GET(request: Request) {
           displayName: accounts.displayName,
           groupName: accounts.groupName,
           provider: accounts.provider,
+          isCatchAll: accounts.isCatchAll,
+          status: accounts.status,
         })
         .from(accounts)
         .orderBy(asc(accounts.groupName), asc(accounts.email));
       return NextResponse.json({ accounts: list });
     }
-    const [rows, unreadStats, jobStats, shareStats, runtimeSettings] = await Promise.all([
-      db
-        .select({
-          id: accounts.id,
-          email: accounts.email,
-          displayName: accounts.displayName,
-          groupName: accounts.groupName,
-          notes: accounts.notes,
-          provider: accounts.provider,
-          isCatchAll: accounts.isCatchAll,
-          parentCatchAllId: accounts.parentCatchAllId,
-          syncIntervalSec: accounts.syncIntervalSec,
-          status: accounts.status,
-          lastSyncAt: accounts.lastSyncAt,
-          lastError: accounts.lastError,
-          createdAt: accounts.createdAt,
-        })
-        .from(accounts)
-        .orderBy(asc(accounts.groupName), asc(accounts.email)),
-      db
-        .select({
-          accountId: emails.accountId,
-          unreadCount: sql<number>`count(*) filter (where ${emails.isRead} = false)::int`,
-          totalCount: sql<number>`count(*)::int`,
-        })
-        .from(emails)
-        .where(eq(emails.isDeleted, false))
-        .groupBy(emails.accountId),
-      db
-        .select({
-          accountId: emails.accountId,
-          pending: sql<number>`count(*) filter (where ${emailFlagJobs.attempts} < 4)::int`,
-          failed: sql<number>`count(*) filter (where ${emailFlagJobs.attempts} >= 4)::int`,
-        })
-        .from(emailFlagJobs)
-        .innerJoin(emails, eq(emails.id, emailFlagJobs.emailId))
-        .groupBy(emails.accountId),
-      db
-        .select({
-          name: shareRules.name,
-          accountIds: shareRules.accountIds,
-        })
-        .from(shareRules),
+    const [list, runtimeSettings] = await Promise.all([
+      adminAccounts(new URL(request.url).searchParams),
       getRuntimeSettings(),
     ]);
-    const jobMap = new Map(jobStats.map((s) => [s.accountId, s]));
-    const statsMap = new Map(unreadStats.map((s) => [s.accountId, s]));
-    const shareNameMap = new Map<string, string[]>();
-    for (const rule of shareStats) {
-      for (const accId of rule.accountIds ?? []) {
-        const list = shareNameMap.get(accId) ?? [];
-        list.push(rule.name);
-        shareNameMap.set(accId, list);
-      }
-    }
-
-    const enriched = rows.map((r) => ({
-      ...r,
-      pendingChanges: jobMap.get(r.id)?.pending ?? 0,
-      failedChanges: jobMap.get(r.id)?.failed ?? 0,
-      unreadCount: statsMap.get(r.id)?.unreadCount ?? 0,
-      totalCount: statsMap.get(r.id)?.totalCount ?? 0,
-      shareRuleNames: shareNameMap.get(r.id) ?? [],
-    }));
-
-    const effectiveBaseUrl = (runtimeSettings.appBaseUrl || getAppBaseUrl(request)).replace(/\/+$/, "");
+    const effectiveBaseUrl = (runtimeSettings.appBaseUrl || getAppBaseUrl(request)).replace(
+      /\/+$/,
+      "",
+    );
 
     return NextResponse.json({
-      accounts: enriched,
+      ...list,
       oauthConfigured: {
         gmail: Boolean(runtimeSettings.googleClientId && runtimeSettings.googleClientSecret),
-        outlook: Boolean(runtimeSettings.microsoftClientId && runtimeSettings.microsoftClientSecret),
+        outlook: Boolean(
+          runtimeSettings.microsoftClientId && runtimeSettings.microsoftClientSecret,
+        ),
       },
       webhookConfigured: Boolean(runtimeSettings.inboundWebhookSecret),
       appBaseUrl: effectiveBaseUrl,

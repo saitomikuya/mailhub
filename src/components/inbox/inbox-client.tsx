@@ -37,7 +37,14 @@ import type {
   MessagePage,
   FilterMode,
 } from "@/components/inbox/model";
-import { messageOf, prefetchResource, invalidateResources, sendJson, useDebouncedText, useResource } from "@/lib/client";
+import {
+  messageOf,
+  prefetchResource,
+  invalidateResources,
+  sendJson,
+  useDebouncedText,
+  useResource,
+} from "@/lib/client";
 import { isCloudflareDomainProvider, isSyncableProvider } from "@/lib/mail/providers";
 import { cn } from "@/lib/utils";
 import type { EmailFilters } from "@/lib/email-filters";
@@ -56,7 +63,7 @@ const shortcuts = [
   ["Esc", "返回列表"],
   ["?", "快捷键"],
 ];
-type RowFlags = Pick<FullMessage,"isRead" | "isStarred" | "revision">;
+type RowFlags = Pick<FullMessage, "isRead" | "isStarred" | "revision">;
 type Confirmation = {
   title: string;
   description: string;
@@ -67,7 +74,9 @@ type Confirmation = {
   body: object;
 };
 
-type InboxAccountsResponse = { accounts: Mailbox[]; unread?: number };
+type InboxAccountsResponse = Awaited<
+  ReturnType<typeof import("@/lib/inbox-data").getInboxAccounts>
+>;
 
 export function AdminInboxClient({
   initialAccounts,
@@ -75,7 +84,7 @@ export function AdminInboxClient({
   initialListKey,
   initialDetail,
 }: {
-  initialAccounts?: Mailbox[];
+  initialAccounts?: InboxAccountsResponse;
   initialList?: MessagePage;
   initialListKey?: string;
   initialDetail?: FullMessage | null;
@@ -103,9 +112,14 @@ export function AdminInboxClient({
   const accountId = params.get("accountId") || "";
   const id = params.get("mail") || "";
   const compact = Boolean(id);
+  const inboxPath = (key: string) =>
+    ACCOUNTS_PATH + (key ? "&selected=" + encodeURIComponent(key) : "");
   const accounts = useResource<InboxAccountsResponse>(
-    ACCOUNTS_PATH,
-    initialAccounts ? { key: ACCOUNTS_PATH, value: { accounts: initialAccounts } } : undefined,
+    inboxPath(accountId),
+    initialAccounts
+      ? { key: inboxPath(initialAccounts.selected), value: initialAccounts }
+      : undefined,
+    { keepPrevious: true },
   );
   const mailboxes = accounts.data?.accounts || [];
   const activeBox = mailboxes.find((a) => a.id === accountId);
@@ -119,38 +133,49 @@ export function AdminInboxClient({
   const qs = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
   for (const [key, value] of Object.entries(filters)) qs.set(key, String(value));
   const filterKey = JSON.stringify(filters);
-  if (cursor?.filter === filterKey && cursor.page === page && cursor.value) qs.set("cursor", cursor.value);
+  if (cursor?.filter === filterKey && cursor.page === page && cursor.value)
+    qs.set("cursor", cursor.value);
   if (query && countFor !== filterKey) qs.set("count", "defer");
   const listKey = qs.toString();
   const listPath = "/api/emails?" + listKey;
   const detailPath = id ? "/api/emails/" + encodeURIComponent(id) : null;
 
-
   const list = useResource<MessagePage>(
     listPath,
-    initialList && initialListKey ? { key: "/api/emails?" + initialListKey, value: initialList } : undefined,
+    initialList && initialListKey
+      ? { key: "/api/emails?" + initialListKey, value: initialList }
+      : undefined,
     { keepPrevious: true },
   );
   const detail = useResource<{ email: FullMessage }>(
     detailPath,
-    detailPath && initialDetail?.id === id ? { key: detailPath, value: { email: initialDetail } } : undefined,
+    detailPath && initialDetail?.id === id
+      ? { key: detailPath, value: { email: initialDetail } }
+      : undefined,
   );
   const recipientSuggestions = useResource<{ recipients: string[] }>(
-    isCfDomain && activeBox ? "/api/accounts/" + encodeURIComponent(activeBox.id) + "/recipients" : null,
+    isCfDomain && activeBox
+      ? "/api/accounts/" + encodeURIComponent(activeBox.id) + "/recipients"
+      : null,
   );
 
   const items = list.data?.emails || [];
   const total = list.data?.total || 0;
   const count = list.data?.unread || 0;
   const precise = list.data?.precise !== false;
-  const maxPage = precise ? Math.max(1, Math.ceil(total / PAGE_SIZE)) :
-    page + (list.data?.hasNext ? 1 : 0);
+  const maxPage = precise
+    ? Math.max(1, Math.ceil(total / PAGE_SIZE))
+    : page + (list.data?.hasNext ? 1 : 0);
   function turnPage(next: number) {
     if (locked || next < 1 || next > maxPage) return;
     if (id) setView(accountId, "");
-    const value = next === page + 1 ? list.data?.nextCursor :
-      next === page - 1 ? list.data?.prevCursor : undefined;
-    setCursor({filter:filterKey, page:next,value});
+    const value =
+      next === page + 1
+        ? list.data?.nextCursor
+        : next === page - 1
+          ? list.data?.prevCursor
+          : undefined;
+    setCursor({ filter: filterKey, page: next, value });
     setSelected([]);
     setPage(next);
   }
@@ -190,7 +215,8 @@ export function AdminInboxClient({
     if (box) url.searchParams.set("accountId", box);
     if (mail) url.searchParams.set("mail", mail);
     if (push) window.history.pushState({ mailview: true }, "", url);
-    else window.history.replaceState({ mailview: !!mail && window.history.state?.mailview }, "", url);
+    else
+      window.history.replaceState({ mailview: !!mail && window.history.state?.mailview }, "", url);
     if (!mail) setExpanded(false);
   }
   function open(mail: string) {
@@ -240,10 +266,13 @@ export function AdminInboxClient({
   // the unread filter. New list arrivals must not move the user's cursor.
   const readingOrder = useRef<{ key: string; ids: string[] }>({ key: "", ids: [] });
   const mail = detail.data?.email;
-  const preview = items.find(m => m.id === id);
-  if (!id || readingOrder.current.key !== filterKey ||
-      (!readingOrder.current.ids.includes(id) && preview)) {
-    readingOrder.current = { key: filterKey, ids: items.map(m => m.id) };
+  const preview = items.find((m) => m.id === id);
+  if (
+    !id ||
+    readingOrder.current.key !== filterKey ||
+    (!readingOrder.current.ids.includes(id) && preview)
+  ) {
+    readingOrder.current = { key: filterKey, ids: items.map((m) => m.id) };
   }
   const order = readingOrder.current.ids;
   const currentIdx = id ? order.indexOf(id) : -1;
@@ -252,17 +281,32 @@ export function AdminInboxClient({
 
   // Keep one writer per message. Edits while a request is in flight update
   // the optimistic view immediately and merge into the next write.
-  const writers = useRef(new Map<string, {
-    pending: FlagPatch; saved: RowFlags; visible: RowFlags; accountId: string;
-  }>());
+  const writers = useRef(
+    new Map<
+      string,
+      {
+        pending: FlagPatch;
+        saved: RowFlags;
+        visible: RowFlags;
+        accountId: string;
+      }
+    >(),
+  );
   const [writing, setWriting] = useState(false);
   const savingBulk = useRef(false);
   const scopeKey = JSON.stringify([listKey, search.trim(), recipient.trim(), id]);
   const activeScope = useRef(scopeKey);
   activeScope.current = scopeKey;
-  const stale = Boolean(!list.data || list.loading || list.switching || list.error ||
-    query !== search.trim() || recipient.trim() !== recipientQuery ||
-    (accountId && !activeBox));
+  const stale = Boolean(
+    !list.data ||
+    list.loading ||
+    list.switching ||
+    list.error ||
+    query !== search.trim() ||
+    recipient.trim() !== recipientQuery ||
+    (accountId && !activeBox) ||
+    accounts.switching,
+  );
   const locked = stale || bulkBusy;
   const batchLocked = locked || writing || list.refreshing;
   const activeList = useRef(list.data);
@@ -280,7 +324,7 @@ export function AdminInboxClient({
 
   async function change(mailId: string, patch: FlagPatch) {
     if (savingBulk.current || stale) return;
-    const row = items.find(m => m.id === mailId) ?? (mail?.id === mailId ? mail : undefined);
+    const row = items.find((m) => m.id === mailId) ?? (mail?.id === mailId ? mail : undefined);
     if (!row) return;
     const running = writers.current.get(mailId);
     const flags = { isRead: row.isRead, isStarred: row.isStarred, revision: row.revision };
@@ -288,18 +332,26 @@ export function AdminInboxClient({
     const paint = (next: RowFlags) => {
       const diff = Number(task.visible.isRead) - Number(next.isRead);
       task.visible = next;
-      list.update(prev => {
-        const before = prev.emails.find(m => m.id === mailId);
+      list.update((prev) => {
+        const before = prev.emails.find((m) => m.id === mailId);
         if (!before) return prev;
-        return { ...prev, unread: Math.max(0, prev.unread + Number(before.isRead) - Number(next.isRead)),
-          emails: prev.emails.map(m => m.id === mailId ? { ...m, ...next } : m) };
+        return {
+          ...prev,
+          unread: Math.max(0, prev.unread + Number(before.isRead) - Number(next.isRead)),
+          emails: prev.emails.map((m) => (m.id === mailId ? { ...m, ...next } : m)),
+        };
       });
-      detail.update(prev => prev.email.id === mailId ? { email: { ...prev.email, ...next } } : prev);
-      if (diff) accounts.update(prev => ({ ...prev,
-        unread: Math.max(0, (prev.unread ?? 0) + diff),
-        accounts: prev.accounts.map(a => a.id !== task.accountId ? a :
-          { ...a, unreadCount: Math.max(0, a.unreadCount + diff) }),
-      }));
+      detail.update((prev) =>
+        prev.email.id === mailId ? { email: { ...prev.email, ...next } } : prev,
+      );
+      if (diff)
+        accounts.update((prev) => ({
+          ...prev,
+          unread: Math.max(0, (prev.unread ?? 0) + diff),
+          accounts: prev.accounts.map((a) =>
+            a.id !== task.accountId ? a : { ...a, unreadCount: Math.max(0, a.unreadCount + diff) },
+          ),
+        }));
     };
     Object.assign(task.pending, patch);
     paint({ ...task.visible, ...patch });
@@ -313,9 +365,15 @@ export function AdminInboxClient({
         task.pending = {};
         try {
           const result = await sendJson<{ revisions?: { revision: string }[] }>(
-            "/api/emails/" + mailId, update, "PATCH");
-          task.saved = { ...task.saved, ...update,
-            revision: result.revisions?.[0]?.revision ?? task.saved.revision };
+            "/api/emails/" + mailId,
+            update,
+            "PATCH",
+          );
+          task.saved = {
+            ...task.saved,
+            ...update,
+            revision: result.revisions?.[0]?.revision ?? task.saved.revision,
+          };
         } catch (e) {
           failed = true;
           toast.error(messageOf(e));
@@ -326,8 +384,14 @@ export function AdminInboxClient({
       writers.current.delete(mailId);
       if (!writers.current.size) {
         setWriting(false);
-        if (failed || mode === "unreadOnly" || mode === "starredOnly" ||
-            list.refreshing || activeScope.current !== scopeKey) reload();
+        if (
+          failed ||
+          mode === "unreadOnly" ||
+          mode === "starredOnly" ||
+          list.refreshing ||
+          activeScope.current !== scopeKey
+        )
+          reload();
         if (failed) void detail.reload();
       }
     }
@@ -343,8 +407,13 @@ export function AdminInboxClient({
   });
 
   async function commit(plan: Confirmation) {
-    if (savingBulk.current || writers.current.size || stale ||
-        plan.key !== activeScope.current || plan.list !== activeList.current) {
+    if (
+      savingBulk.current ||
+      writers.current.size ||
+      stale ||
+      plan.key !== activeScope.current ||
+      plan.list !== activeList.current
+    ) {
       setConfirm(null);
       return;
     }
@@ -352,15 +421,26 @@ export function AdminInboxClient({
     savingBulk.current = true;
     const { action, ids } = plan;
     try {
-      const res = await sendJson<{ affected: number; queued: number }>("/api/emails/bulk", plan.body);
+      const res = await sendJson<{ affected: number; queued: number }>(
+        "/api/emails/bulk",
+        plan.body,
+      );
       if (activeScope.current === plan.key) {
         if (action === "delete" && ids.includes(id)) setView(accountId, "");
         else if (id && (ids.includes(id) || action === "markAllRead")) void detail.reload();
         setSelected([]);
       }
-      const title = action === "delete" ? "已移除" : action === "markAllRead" ? "已标为已读" : "已更新";
-      toast.success(!res.affected ? "所选邮件已是该状态" :
-        title + " " + res.affected + " 封" + (res.queued ? " · " + res.queued + " 封等待写回" : " · 仅本地"));
+      const title =
+        action === "delete" ? "已移除" : action === "markAllRead" ? "已标为已读" : "已更新";
+      toast.success(
+        !res.affected
+          ? "所选邮件已是该状态"
+          : title +
+              " " +
+              res.affected +
+              " 封" +
+              (res.queued ? " · " + res.queued + " 封等待写回" : " · 仅本地"),
+      );
     } catch (e) {
       toast.error(messageOf(e));
       if (id) void detail.reload();
@@ -375,16 +455,23 @@ export function AdminInboxClient({
   async function bulk(action: BulkAction, ids = selected, fromReader = false) {
     if (batchLocked || writers.current.size || savingBulk.current) return;
     const all = action === "markAllRead";
-    const rows = fromReader && mail ? [mail] : items.filter(m => ids.includes(m.id));
+    const rows = fromReader && mail ? [mail] : items.filter((m) => ids.includes(m.id));
     if (!all && (!ids.length || rows.length !== ids.length)) return;
     const scope = fromReader ? { accountId: rows[0].accountId } : filters;
     const body = all
       ? { action, ...scope, expected: list.data?.precise === false ? undefined : count }
-      : { action, ...scope, ids: rows.map(m => m.id), revisions: rows.map(m => m.revision) };
-    const description = fromReader ? rows[0].accountEmail + " · " + (rows[0].subject || "无主题") :
-      [activeBox?.email || "所有邮箱", folders.find(f => f.id === mode)?.label,
-       isCfDomain && recipientQuery && "投递至 " + recipientQuery, query && "搜索「" + query + "」",
-       all ? "所有分页" : "仅当前页选中项"].filter(Boolean).join(" · ");
+      : { action, ...scope, ids: rows.map((m) => m.id), revisions: rows.map((m) => m.revision) };
+    const description = fromReader
+      ? rows[0].accountEmail + " · " + (rows[0].subject || "无主题")
+      : [
+          activeBox?.email || "所有邮箱",
+          folders.find((f) => f.id === mode)?.label,
+          isCfDomain && recipientQuery && "投递至 " + recipientQuery,
+          query && "搜索「" + query + "」",
+          all ? "所有分页" : "仅当前页选中项",
+        ]
+          .filter(Boolean)
+          .join(" · ");
     const current = list.data;
     savingBulk.current = true;
     setBulkBusy(true);
@@ -402,18 +489,32 @@ export function AdminInboxClient({
     }
     if (scopeKey !== activeScope.current || current !== activeList.current) return;
     const plan = {
-      key: scopeKey, list: current, action, ids, body: { ...body, proof: result.proof },
-      title: all ? "将 " + result.affected + " 封邮件标为已读？" : "删除 " + result.affected + " 封邮件？",
-      description: description + "\n" + (all ? "仅更新 MailHub，原邮箱保持不变。" :
-        result.remote ? "从 MailHub 移除，其中 " + result.remote + " 封将尝试移入原邮箱回收站。" :
-        "仅从 MailHub 移除，无法在这里撤销。"),
+      key: scopeKey,
+      list: current,
+      action,
+      ids,
+      body: { ...body, proof: result.proof },
+      title: all
+        ? "将 " + result.affected + " 封邮件标为已读？"
+        : "删除 " + result.affected + " 封邮件？",
+      description:
+        description +
+        "\n" +
+        (all
+          ? "仅更新 MailHub，原邮箱保持不变。"
+          : result.remote
+            ? "从 MailHub 移除，其中 " + result.remote + " 封将尝试移入原邮箱回收站。"
+            : "仅从 MailHub 移除，无法在这里撤销。"),
     };
     if (all || action === "delete") setConfirm(plan);
     else await commit(plan);
   }
-  function markAll() { void bulk("markAllRead", []); }
-  function remove(ids: string[], reader = false) { void bulk("delete", ids, reader); }
-
+  function markAll() {
+    void bulk("markAllRead", []);
+  }
+  function remove(ids: string[], reader = false) {
+    void bulk("delete", ids, reader);
+  }
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -462,7 +563,7 @@ export function AdminInboxClient({
 
   const sidebar = (
     <MailFolders
-      accounts={mailboxes}
+      summary={accounts.data}
       mode={mode}
       setMode={(v) => reset(v)}
       accountId={accountId}
@@ -475,14 +576,11 @@ export function AdminInboxClient({
     ? activeBox.status !== "paused" &&
       (isSyncableProvider(activeBox.provider) ||
         (activeBox.provider === "forward_virtual" && Boolean(activeBox.parentCatchAllId)))
-    : mailboxes.some((a) => a.status !== "paused" && isSyncableProvider(a.provider));
-  if (accounts.data && !mailboxes.length)
+    : accounts.data?.active;
+  if (accounts.data && !accounts.data.total)
     return (
       <div className="flex h-full items-center justify-center bg-white">
         <Empty title="添加第一个邮箱" icon={<Inbox />}>
-          <p className="max-w-[22rem] px-3 leading-6">
-            接入 Gmail、Outlook、IMAP 或转发地址，在这里统一收信。
-          </p>
           <Link className="btn btn-primary mt-2" href="/admin/accounts?add=choose">
             <Plus />
             添加邮箱
@@ -528,8 +626,18 @@ export function AdminInboxClient({
                 <MenuIcon />
               </IconButton>
               <h1>{folderName}</h1>
-              {precise ? <span className="count-label tabular-nums">{list.loading ? "…" : total}</span>
-                : <button className="count-label tabular-nums" title="统计全部结果" aria-label="统计全部结果" onClick={() => setCountFor(filterKey)}>{total}+</button>}
+              {precise ? (
+                <span className="count-label tabular-nums">{list.loading ? "…" : total}</span>
+              ) : (
+                <button
+                  className="count-label tabular-nums"
+                  title="统计全部结果"
+                  aria-label="统计全部结果"
+                  onClick={() => setCountFor(filterKey)}
+                >
+                  {total}+
+                </button>
+              )}
               {activeBox && (
                 <button
                   className="account-chip"
@@ -591,7 +699,12 @@ export function AdminInboxClient({
           </div>
           <div className="quick-folders">
             {folders.map((f) => (
-              <button type="button" key={f.id} onClick={() => reset(f.id)} aria-pressed={mode === f.id}>
+              <button
+                type="button"
+                key={f.id}
+                onClick={() => reset(f.id)}
+                aria-pressed={mode === f.id}
+              >
                 {f.short}
               </button>
             ))}
@@ -700,16 +813,32 @@ export function AdminInboxClient({
               </label>
               {selected.length > 0 ? (
                 <div className="flex items-center gap-0.5">
-                  <IconButton label="标为已读" onClick={() => void bulk("markRead")} disabled={batchLocked}>
+                  <IconButton
+                    label="标为已读"
+                    onClick={() => void bulk("markRead")}
+                    disabled={batchLocked}
+                  >
                     <MailOpen />
                   </IconButton>
-                  <IconButton label="标为未读" onClick={() => void bulk("markUnread")} disabled={batchLocked}>
+                  <IconButton
+                    label="标为未读"
+                    onClick={() => void bulk("markUnread")}
+                    disabled={batchLocked}
+                  >
                     <Mail />
                   </IconButton>
-                  <IconButton label="添加星标" onClick={() => void bulk("star")} disabled={batchLocked}>
+                  <IconButton
+                    label="添加星标"
+                    onClick={() => void bulk("star")}
+                    disabled={batchLocked}
+                  >
                     <Star />
                   </IconButton>
-                  <IconButton label="取消星标" onClick={() => void bulk("unstar")} disabled={batchLocked}>
+                  <IconButton
+                    label="取消星标"
+                    onClick={() => void bulk("unstar")}
+                    disabled={batchLocked}
+                  >
                     <StarOff />
                   </IconButton>
                   <IconButton
@@ -730,16 +859,23 @@ export function AdminInboxClient({
                     <button
                       type="button"
                       className="mark-all btn btn-plain btn-sm px-2 text-quiet hover:text-accent"
-                      disabled={batchLocked} onClick={markAll}
+                      disabled={batchLocked}
+                      onClick={markAll}
                     >
                       <CheckCheck />
-                      <span>全部已读</span>
+                      <span>将筛选结果标为已读</span>
                     </button>
                   )}
                   <Menu label="列表操作" align="left">
-                    {canSync && <button disabled={!!syncing || stale} onClick={() => void sync(accountId || undefined)}>
-                      <RefreshCw />{accountId ? "同步此邮箱" : "同步全部邮箱"}
-                    </button>}
+                    {canSync && (
+                      <button
+                        disabled={!!syncing || stale}
+                        onClick={() => void sync(accountId || undefined)}
+                      >
+                        <RefreshCw />
+                        {accountId ? "同步此邮箱" : "同步全部邮箱"}
+                      </button>
+                    )}
                     <button disabled={batchLocked || (!count && precise)} onClick={markAll}>
                       <CheckCheck />
                       将筛选结果标为已读
@@ -750,17 +886,38 @@ export function AdminInboxClient({
                     </button>
                   </Menu>
                   <div className="pager">
-                    {precise && maxPage > 1 && <form className="jump-page" onSubmit={e=>{
-                      e.preventDefault();
-                      const form=e.currentTarget; const n=Number(new FormData(form).get("page"));
-                      if(Number.isSafeInteger(n) && n>0 && n<=maxPage)turnPage(n);
-                      form.reset();
-                    }}><input name="page" className="control text-center" aria-label="跳转到页码" type="number" min="1" max={maxPage} placeholder={String(page)} /></form>}
-                    {list.refreshing && !list.loading && <Spinner className="size-3.5 text-accent" />}
-                    <span>
+                    {precise && maxPage > 1 && (
+                      <form
+                        className="jump-page"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const form = e.currentTarget;
+                          const n = Number(new FormData(form).get("page"));
+                          if (Number.isSafeInteger(n) && n > 0 && n <= maxPage) turnPage(n);
+                          form.reset();
+                        }}
+                      >
+                        <input
+                          name="page"
+                          className="control text-center"
+                          aria-label="跳转到页码"
+                          type="number"
+                          min="1"
+                          max={maxPage}
+                          placeholder={String(page)}
+                        />
+                      </form>
+                    )}
+                    {list.refreshing && !list.loading && (
+                      <Spinner className="size-3.5 text-accent" />
+                    )}
+                    <span className="pager-long">
                       {total
                         ? `${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} / ${total}${precise ? "" : "+"}`
                         : ""}
+                    </span>
+                    <span className="pager-short" aria-label={"当前第 " + page + " 页"}>
+                      {precise ? page + " / " + maxPage : "第 " + page + " 页"}
                     </span>
                     <IconButton
                       label="上一页"
@@ -788,7 +945,8 @@ export function AdminInboxClient({
               list.switching && "opacity-60",
             )}
             ref={listEl}
-            inert={locked || undefined} aria-busy={locked}
+            inert={locked || undefined}
+            aria-busy={locked}
           >
             {list.loading ? (
               <SkeletonRows rows={8} avatar className="[&>div]:px-[var(--gutter)]" />
@@ -834,7 +992,9 @@ export function AdminInboxClient({
                   disabled={locked}
                   onSelect={() =>
                     setSelected((prev) =>
-                      prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id],
+                      prev.includes(item.id)
+                        ? prev.filter((x) => x !== item.id)
+                        : [...prev, item.id],
                     )
                   }
                   onOpen={() => open(item.id)}

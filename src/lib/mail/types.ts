@@ -31,6 +31,8 @@ export interface ImapCredentials {
   clientSecret?: string;
   tenantId?: string;
   refreshToken?: string;
+  accessToken?: string;
+  expiresAt?: number;
 }
 
 export type AccountCredentials = GmailOAuthCredentials | OutlookOAuthCredentials | ImapCredentials;

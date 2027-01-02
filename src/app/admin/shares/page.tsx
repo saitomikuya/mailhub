@@ -22,10 +22,26 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn, formatDateTime, formatRelativeTime } from "@/lib/utils";
-import { messageOf, requestJson, sendJson, useClock, useResource } from "@/lib/client";
+import { Pager, useAdminList } from "@/components/admin-list";
+import {
+  messageOf,
+  requestJson,
+  sendJson,
+  useClock,
+  useResource,
+  useDebouncedText,
+} from "@/lib/client";
 import { CopyButton } from "@/components/copy-button";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Empty, Feedback, IconButton, Menu, SearchField, SkeletonRows, Spinner } from "@/components/ui";
+import {
+  Empty,
+  Feedback,
+  IconButton,
+  Menu,
+  SearchField,
+  SkeletonRows,
+  Spinner,
+} from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { AccessLog, ShareReady } from "@/components/shares/dialogs";
 import dynamic from "next/dynamic";
@@ -61,10 +77,8 @@ function isExpired(rule: Rule, now: number) {
 export default function SharesPage() {
   const toast = useToast();
   const params = useSearchParams();
-  const shares = useResource<Shares>("/api/shares");
-  const accounts = useResource<{ accounts: Box[] }>("/api/accounts?compact=1");
-  const boxes = accounts.data?.accounts || [];
-  const byId = new Map(boxes.map((a) => [a.id, a]));
+  const [page, setPage] = useState(1);
+  const [account, setAccount] = useState(params.get("account") || "");
   const now = useClock(15_000);
   const [editor, setEditor] = useState<EditorSource | null>(null);
   const [detail, setDetail] = useState<Rule | null>(null);
@@ -75,24 +89,16 @@ export default function SharesPage() {
   const [q, setQ] = useState("");
   const [sourceId, setSourceId] = useState<string>();
   const previous = useRef<string>("");
-  const rules = shares.data?.rules || [];
-  const base = shares.data?.appBaseUrl || "";
-  const loading = shares.loading || accounts.loading;
-  const ready = !loading && !!shares.data && !!boxes.length;
-  const matches = rules.filter((rule) => {
-    if (filter === "enabled" && (!rule.isActive || isExpired(rule, now))) return false;
-    if (filter === "paused" && rule.isActive) return false;
-    if (filter === "expired" && !isExpired(rule, now)) return false;
-    return [rule.name, rule.description, ...rule.accountIds.map((id) => byId.get(id)?.email || "")].some(
-      (s) => s.toLowerCase().includes(q.trim().toLowerCase()),
-    );
-  });
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadShareEditor();
-    }, 200);
-    return () => clearTimeout(timer);
-  }, []);
+  const term = useDebouncedText(q, 180);
+  const shares = useAdminList<Shares>("/api/shares", page, { q: term, status: filter, account });
+  const accounts = useResource<{ accounts: Box[] }>(editor ? "/api/accounts?compact=1" : null);
+  const boxes = accounts.data?.accounts ?? [];
+  const rules = shares.data?.rules ?? [];
+  const base = shares.data?.appBaseUrl ?? "";
+  const loading = shares.loading;
+  const ready = !!shares.data?.accountCount;
+  const matches = rules;
+  const stale = shares.switching || q.trim() !== term;
   useEffect(() => {
     if (!ready) return;
     const origin = params.get("fromEmailId");
@@ -103,6 +109,10 @@ export default function SharesPage() {
     }
     if (previous.current === key) return;
     previous.current = key;
+    if (params.has("account")) {
+      setAccount(params.get("account") || "");
+      setPage(1);
+    }
     if (origin) setSourceId(origin);
     else if (params.get("new") === "1") setEditor({});
     window.history.replaceState({}, "", "/admin/shares");
@@ -110,9 +120,12 @@ export default function SharesPage() {
   useEffect(() => {
     if (!sourceId) return;
     const ctrl = new AbortController();
-    requestJson<{ email: SourceMail }>("/api/emails/" + encodeURIComponent(sourceId) + "?summary=1", {
-      signal: ctrl.signal,
-    })
+    requestJson<{ email: SourceMail }>(
+      "/api/emails/" + encodeURIComponent(sourceId) + "?summary=1",
+      {
+        signal: ctrl.signal,
+      },
+    )
       .then(({ email }) => {
         if (!ctrl.signal.aborted) setEditor({ source: email });
       })
@@ -129,6 +142,8 @@ export default function SharesPage() {
     if (created) {
       setDetail(rule);
       setFilter("");
+      setAccount("");
+      setPage(1);
       setQ("");
     } else toast.success("已更新分享");
     void shares.reload();
@@ -156,18 +171,25 @@ export default function SharesPage() {
     const path = "/api/shares/" + rule.id;
     try {
       if (kind === "rotate") {
-        const result = await sendJson<{ rule: Rule }>(path + "/rotate");
+        const result = await sendJson<{ rule: Rule }>(
+          path + "/rotate",
+          undefined,
+          "POST",
+          undefined,
+          rule.updatedAt,
+        );
         setDetail(result.rule);
       } else if (kind === "delete") {
-        await sendJson(path, undefined, "DELETE");
+        await sendJson(path, undefined, "DELETE", undefined, rule.updatedAt);
         toast.success("已删除分享");
       } else {
-        await sendJson(path, { isActive: kind === "enable" }, "PATCH");
+        await sendJson(path, { isActive: kind === "enable" }, "PATCH", undefined, rule.updatedAt);
         toast.success(kind === "enable" ? "已启用分享" : "已停用分享");
       }
       void shares.reload();
     } catch (e) {
       toast.error(messageOf(e));
+      void shares.reload();
     } finally {
       setBusy("");
       setPending(null);
@@ -216,7 +238,7 @@ export default function SharesPage() {
     <div className="page-view custom-scrollbar">
       <div className="page-inner">
         <header className="page-heading">
-          <h1>公开分享{shares.data && <span className="count-label">{rules.length}</span>}</h1>
+          <h1>公开分享{shares.data && <span className="count-label">{shares.data.total}</span>}</h1>
           <button
             className="btn btn-primary"
             onClick={() => setEditor({})}
@@ -238,7 +260,7 @@ export default function SharesPage() {
             <SkeletonRows rows={3} avatar />
           </div>
         )}
-        {!loading && accounts.data && !boxes.length && (
+        {!loading && shares.data && !ready && (
           <div className="panel">
             <Empty title="先接入一个邮箱" icon={<Mail />}>
               <Link href="/admin/accounts?add=choose" className="btn btn-primary">
@@ -249,7 +271,7 @@ export default function SharesPage() {
           </div>
         )}
         {ready &&
-          (!rules.length ? (
+          (!shares.data?.total ? (
             <section>
               <h2 className="mb-3 text-sm font-medium text-quiet">从模板开始</h2>
               {templates}
@@ -271,19 +293,25 @@ export default function SharesPage() {
               <div className="mt-3">{templates}</div>
             </details>
           ))}
-        {!!rules.length && (
+        {!!shares.data?.total && (
           <>
             <div className="mb-4 flex flex-wrap items-center gap-3">
               <SearchField
                 value={q}
-                onChange={setQ}
+                onChange={(v) => {
+                  setPage(1);
+                  setQ(v);
+                }}
                 className="sm:w-[320px]"
                 label="搜索分享"
                 placeholder="搜索名称、说明或邮箱"
               />
               <select
                 value={filter}
-                onChange={(e) => setFilter(e.target.value)}
+                onChange={(e) => {
+                  setPage(1);
+                  setFilter(e.target.value);
+                }}
                 className="control w-36 text-[13px]"
                 aria-label="按状态筛选"
               >
@@ -291,7 +319,32 @@ export default function SharesPage() {
                 <option value="enabled">分享中</option>
                 <option value="paused">已停用</option>
                 <option value="expired">已过期</option>
+                <option value="review">建议复核 ({shares.data.reviewCount})</option>
+                <option value="removed">来源已移除</option>
               </select>
+              {account && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setPage(1);
+                    setAccount("");
+                  }}
+                >
+                  仅关联分享 ×
+                </button>
+              )}
+              {shares.data.reviewCount > 0 && !filter && !q && !account && (
+                <button
+                  className="link text-amber-800"
+                  onClick={() => {
+                    setPage(1);
+                    setFilter("review");
+                  }}
+                >
+                  {shares.data.reviewCount} 项建议复核
+                </button>
+              )}
               <IconButton
                 className="ml-auto"
                 label="刷新分享列表"
@@ -301,13 +354,19 @@ export default function SharesPage() {
                 <RefreshCw className={shares.refreshing ? "animate-spin" : ""} />
               </IconButton>
             </div>
-            <div className="panel divide-y divide-line">
+            <div
+              className="panel divide-y divide-line aria-busy:opacity-60"
+              inert={stale}
+              aria-busy={stale}
+            >
               {!matches.length && (
                 <Empty title="没有匹配的分享">
                   <button
                     className="link"
                     onClick={() => {
                       setFilter("");
+                      setAccount("");
+                      setPage(1);
                       setQ("");
                     }}
                   >
@@ -317,14 +376,16 @@ export default function SharesPage() {
               )}
               {matches.map((rule) => {
                 const expired = isExpired(rule, now);
-                const active = rule.isActive && !expired;
+                const active = rule.isActive && !expired && !rule.removed;
                 const otp = rule.mode === "OTP";
                 const url = base + "/s/" + rule.token;
-                const first = byId.get(rule.accountIds[0]);
-                const summary =
-                  rule.accountIds.length > 1
-                    ? rule.accountIds.length + " 个邮箱"
-                    : first?.email || "邮箱已移除";
+                const summary = rule.removed
+                  ? "来源已移除"
+                  : rule.accountIds.length > 1
+                    ? (rule.liveCount ?? rule.accountIds.length) +
+                      " 个邮箱" +
+                      ((rule.liveCount ?? 0) < rule.accountIds.length ? " · 部分来源已移除" : "")
+                    : rule.firstEmail || "来源已移除";
                 const wl = rule.whitelistConfig || {};
                 const filterTags = [
                   ...(wl.senderDomains || []).slice(0, 2),
@@ -349,7 +410,13 @@ export default function SharesPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="break-anywhere text-base font-semibold">{rule.name}</h2>
                         <span className={cn("tag", active && "tag-ok", expired && "tag-warn")}>
-                          {expired ? "已过期" : active ? "分享中" : "已停用"}
+                          {rule.removed
+                            ? "来源已移除"
+                            : expired
+                              ? "已过期"
+                              : active
+                                ? "分享中"
+                                : "已停用"}
                         </span>
                         {rule.hasPasscode && (
                           <span className="tag">
@@ -363,6 +430,24 @@ export default function SharesPage() {
                         {rule.sourceEmailId ? "单封邮件" : windowLabel(rule.timeWindowMinutes)} ·{" "}
                         {permissionLabel(rule)}
                       </p>
+                      {rule.review && !rule.removed && (
+                        <p className="mt-1.5 break-anywhere text-xs leading-5 text-amber-800">
+                          {[
+                            !rule.expiresAt && !rule.hasPasscode ? "长期有效且无口令" : "",
+                            rule.allowDownloadEml ? "可下载原件" : "",
+                            rule.allowDownloadAttachments ? "可下载附件" : "",
+                            !rule.sourceEmailId && wl.recipientScope === "domain"
+                              ? "整个域名"
+                              : !rule.sourceEmailId &&
+                                  !wl.recipientScope &&
+                                  !wl.recipientEmails?.length
+                                ? "请核对收件范围"
+                                : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || "请核对收件范围"}
+                        </p>
+                      )}
                       {filterTags.length > 0 && (
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {filterTags.map((tagText) => (
@@ -397,7 +482,11 @@ export default function SharesPage() {
                       </div>
                     </div>
                     <div className="flex w-full items-center gap-1 sm:w-auto sm:gap-1.5">
-                      {active ? (
+                      {rule.removed ? (
+                        <Link href="/admin/accounts" className="btn btn-sm">
+                          查看邮箱
+                        </Link>
+                      ) : active ? (
                         <>
                           <CopyButton
                             label="复制链接"
@@ -428,7 +517,7 @@ export default function SharesPage() {
                       <IconButton
                         className="ml-auto"
                         label="编辑分享"
-                        disabled={!!busy}
+                        disabled={!!busy || !!(rule.removed && rule.sourceEmailId)}
                         onClick={() => void edit(rule)}
                       >
                         {busy === rule.id ? <Spinner /> : <Pencil />}
@@ -462,10 +551,16 @@ export default function SharesPage() {
                 );
               })}
             </div>
+            <Pager data={shares.data} onChange={setPage} busy={stale} />
           </>
         )}
       </div>
-      {editor && (
+      {editor && accounts.loading && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/10">
+          <Spinner />
+        </div>
+      )}
+      {editor && accounts.data && (
         <ShareEditor start={editor} boxes={boxes} onClose={() => setEditor(null)} onSaved={saved} />
       )}
       {logs && (
@@ -502,7 +597,11 @@ export default function SharesPage() {
                 : "当前链接立即失效，其他设置会保留。")
           }
           confirmText={
-            pending.kind === "disable" ? "确认停用" : pending.kind === "delete" ? "确认删除" : "更换链接"
+            pending.kind === "disable"
+              ? "确认停用"
+              : pending.kind === "delete"
+                ? "确认删除"
+                : "更换链接"
           }
           onCancel={() => setPending(null)}
           onConfirm={() => update(pending.rule, pending.kind)}

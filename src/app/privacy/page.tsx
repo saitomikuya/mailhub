@@ -27,25 +27,33 @@ export default function PrivacyPage() {
 
         <div className="space-y-4 text-sm text-slate-700 leading-relaxed">
           <p>
-            本站点是一个自托管的私有 <strong>MailHub</strong> 邮件聚合实例，仅用于实例管理员本人的授权邮箱查看、归档与按需分享。
+            本站点是一个自托管的私有 <strong>MailHub</strong>{" "}
+            邮件聚合实例，仅用于实例管理员本人的授权邮箱查看、归档与按需分享。
           </p>
 
           <section className="space-y-1.5">
             <h2 className="text-base font-semibold text-slate-900">1. 数据收集与存储</h2>
             <ul className="list-disc pl-5 space-y-1">
               <li>
-                通过 Gmail API（OAuth2）、Microsoft Graph API（OAuth2）、IMAP 或 Cloudflare Email Routing 接入的邮件与附件，仅存储在当前实例管理员自有服务器与 PostgreSQL 数据库中。
+                通过 Gmail API（OAuth2）、Microsoft Graph API（OAuth2）、IMAP 或 Cloudflare Email
+                Routing 接入的邮件与附件，仅存储在当前实例管理员自有服务器与 PostgreSQL 数据库中。
               </li>
               <li>
-                所有 OAuth2 Refresh Token、Access Token、IMAP 密码、OAuth Client Secret 与 Webhook 密钥均使用 <strong>AES-256-GCM</strong> 加密后保存。
+                所有 OAuth2 Refresh Token、Access Token、IMAP 密码、OAuth Client Secret 与 Webhook
+                密钥均使用 <strong>AES-256-GCM</strong> 加密后保存。
               </li>
             </ul>
           </section>
 
           <section className="space-y-1.5">
-            <h2 className="text-base font-semibold text-slate-900">2. Google / Microsoft 用户数据使用范围</h2>
+            <h2 className="text-base font-semibold text-slate-900">
+              2. Google / Microsoft 用户数据使用范围
+            </h2>
             <ul className="list-disc pl-5 space-y-1">
-              <li>本应用仅用于读取、同步、标记状态或按管理员操作移入回收站，不申请发信权限。</li>
+              <li>
+                本应用读取、同步邮件，并按管理员操作写回已读、星标或移入回收站。Google 的
+                gmail.modify 授权范围包含发信能力，本应用不使用发信功能。
+              </li>
               <li>不会向任何第三方出售、出租、共享或用于广告投放/模型训练。</li>
               <li>仅在管理员显式创建公开分享链接时，按规则展示匹配的邮件内容。</li>
             </ul>
@@ -54,8 +62,7 @@ export default function PrivacyPage() {
           <section className="space-y-1.5">
             <h2 className="text-base font-semibold text-slate-900">3. 授权撤销与数据删除</h2>
             <p>
-              你可以随时在 MailHub 后台「邮箱管理」中删除对应账户及其已同步邮件，也可以在
-              {" "}
+              你可以随时在 MailHub 后台「邮箱管理」中删除对应账户及其已同步邮件，也可以在{" "}
               <a
                 href="https://myaccount.google.com/permissions"
                 target="_blank"
@@ -63,8 +70,8 @@ export default function PrivacyPage() {
                 className="text-blue-600 hover:underline"
               >
                 Google 账号安全设置
-              </a>
-              {" "}或{" "}
+              </a>{" "}
+              或{" "}
               <a
                 href="https://account.live.com/consent/Manage"
                 target="_blank"
@@ -72,8 +79,8 @@ export default function PrivacyPage() {
                 className="text-blue-600 hover:underline"
               >
                 Microsoft 账号应用权限页
-              </a>
-              {" "}中随时撤销本应用的授权。
+              </a>{" "}
+              中随时撤销本应用的授权。
             </p>
           </section>
         </div>

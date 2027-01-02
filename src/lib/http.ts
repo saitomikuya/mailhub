@@ -23,7 +23,11 @@ export function getAppBaseUrl(request?: Request): string {
 
 export function isRequestHttps(request?: Request): boolean {
   if (request) {
-    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+    const forwardedProto = request.headers
+      .get("x-forwarded-proto")
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase();
     if (forwardedProto) {
       return forwardedProto === "https";
     }

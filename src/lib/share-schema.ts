@@ -29,8 +29,11 @@ const shareRuleBaseObject = z.object({
     .object({
       senderDomains: z.array(z.string().max(250)).max(100).optional(),
       senderEmails: z.array(z.string().max(250)).max(100).optional(),
-      recipientEmails: z.array(z.string().trim().max(254)).max(200,"最多填写 200 个收件地址").optional(),
-      recipientScope: z.enum(["envelope","headers","domain"]).optional(),
+      recipientEmails: z
+        .array(z.string().trim().max(254))
+        .max(200, "最多填写 200 个收件地址")
+        .optional(),
+      recipientScope: z.enum(["envelope", "headers", "domain"]).optional(),
       subjectKeywords: z.array(z.string().max(250)).max(100).optional(),
       subjectRegex: z.string().optional(),
       bodyKeywords: z.array(z.string().max(250)).max(100).optional(),

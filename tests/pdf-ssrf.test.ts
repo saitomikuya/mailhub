@@ -41,7 +41,8 @@ describe("buildEmailPdfHtml", () => {
       envelopeTo: "receipts@moestar.org",
       toAddresses: ["list@example.invalid"],
       receivedAt: "2026-10-08T21:46:22Z",
-      htmlBodySanitized: '<table><tr><td><img src="https://cdn.apple.com/logo.png" alt="Apple"></td></tr></table>',
+      htmlBodySanitized:
+        '<table><tr><td><img src="https://cdn.apple.com/logo.png" alt="Apple"></td></tr></table>',
     });
     expect(html).not.toContain("https://cdn.apple.com/logo.png");
     expect(html).not.toContain("data-blocked-src");

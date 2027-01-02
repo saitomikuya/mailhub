@@ -39,8 +39,12 @@ export async function insertMailbox(input: Input, upsertOAuth = false) {
           .update(accounts)
           .set({
             credentialsEnc: input.credentialsEnc,
-            status: "active",
-            lastError: null, authBlocked:false, syncFailures:0, retryAt:null, syncDueAt:new Date(),
+            status: sql`case when ${accounts.status}='paused' then 'paused' else 'active' end`,
+            lastError: null,
+            authBlocked: false,
+            syncFailures: 0,
+            retryAt: sql`case when ${accounts.retryAt}>now() then ${accounts.retryAt} end`,
+            syncDueAt: new Date(),
             updatedAt: new Date(),
           })
           .where(eq(accounts.id, existing.id));

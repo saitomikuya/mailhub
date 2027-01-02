@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Inbox, Share2, Mail, Settings, LogOut, ChevronDown, KeyRound } from "lucide-react";
@@ -22,12 +22,14 @@ function prefetchRoute(href: string) {
   if (href === "/admin/accounts") prefetchResource("/api/accounts");
   else if (href === "/admin/shares") {
     prefetchResource("/api/shares");
-    prefetchResource("/api/accounts?compact=1");
   } else if (href === "/admin/settings") prefetchResource("/api/settings");
 }
 
 export function AdminNav({ username }: { username: string }) {
   const pathname = usePathname();
+  const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancel = () => clearTimeout(hover.current);
+  useEffect(() => cancel, []);
   const [optimisticPath, setOptimisticPath] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
@@ -69,7 +71,11 @@ export function AdminNav({ username }: { username: string }) {
             href={href}
             aria-label={label}
             aria-current={pathname === href ? "page" : undefined}
-            onPointerEnter={() => prefetchRoute(href)}
+            onPointerEnter={() => {
+              cancel();
+              if (pathname !== href) hover.current = setTimeout(() => prefetchRoute(href), 220);
+            }}
+            onPointerLeave={cancel}
             onFocus={() => prefetchRoute(href)}
             onClick={() => {
               if (pathname !== href) setOptimisticPath(href);
@@ -102,7 +108,9 @@ export function AdminNav({ username }: { username: string }) {
             </>
           }
         >
-          <div className="truncate border-b border-line px-3 py-2 text-xs text-quiet">{username}</div>
+          <div className="truncate border-b border-line px-3 py-2 text-xs text-quiet">
+            {username}
+          </div>
           <Link href="/admin/settings#security">
             <KeyRound />
             修改密码

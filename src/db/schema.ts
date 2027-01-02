@@ -12,17 +12,14 @@ import {
 } from "drizzle-orm/pg-core";
 
 export type AccountProvider =
-  | "gmail_oauth"
-  | "outlook_oauth"
-  | "imap"
-  | "forward_virtual"
-  | "cloudflare_domain";
+  "gmail_oauth" | "outlook_oauth" | "imap" | "forward_virtual" | "cloudflare_domain";
 
 export type AccountStatus = "active" | "paused" | "error";
 
 export type ShareMode = "OTP" | "RECEIPT";
 
-export type ShareAction = "VIEW" | "REFRESH" | "DOWNLOAD_EML" | "DOWNLOAD_PDF" | "DOWNLOAD_ATTACHMENT";
+export type ShareAction =
+  "VIEW" | "REFRESH" | "DOWNLOAD_EML" | "DOWNLOAD_PDF" | "DOWNLOAD_ATTACHMENT";
 
 export interface ExtractedCode {
   code: string;

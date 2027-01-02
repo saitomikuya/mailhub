@@ -22,7 +22,10 @@ export interface SyncRequestEvent {
   force?: boolean;
 }
 
-export async function publishEvent<T extends object>(channel: PubSubChannel, payload: T): Promise<void> {
+export async function publishEvent<T extends object>(
+  channel: PubSubChannel,
+  payload: T,
+): Promise<void> {
   try {
     const pool = getPool();
     const text = JSON.stringify(payload);

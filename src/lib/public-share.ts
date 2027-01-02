@@ -125,7 +125,10 @@ export async function getRuleCandidates(
     const recipientEmails = normalizeWhitelistValues(wl.recipientEmails);
     if (recipientEmails.length > 0) {
       const delivered = inArray(sql`lower(trim(${emails.envelopeTo}))`, recipientEmails);
-      const headers = sql`mailhub_normalized_recipients(${emails.toAddresses}) && ARRAY[${sql.join(recipientEmails.map(r => sql`${r}`), sql`,`)}]::text[]`;
+      const headers = sql`mailhub_normalized_recipients(${emails.toAddresses}) && ARRAY[${sql.join(
+        recipientEmails.map((r) => sql`${r}`),
+        sql`,`,
+      )}]::text[]`;
       conditions.push(wl.recipientScope === "envelope" ? delivered : or(delivered, headers)!);
     }
 
@@ -172,7 +175,10 @@ export async function evaluateCandidates(
   const candidates = [];
   for (const email of rows) {
     const result = evaluateEmailAgainstRule(email, rule, now, { ignoreTimeWindow: diagnostics });
-    const expired = !!(rule.timeWindowMinutes && email.receivedAt.getTime() < now.getTime() - rule.timeWindowMinutes * 60_000);
+    const expired = !!(
+      rule.timeWindowMinutes &&
+      email.receivedAt.getTime() < now.getTime() - rule.timeWindowMinutes * 60_000
+    );
     const limited = !expired && count >= (rule.maxItems ?? 10);
     if (result.allowed && !expired && !limited) count++;
     candidates.push({ email, result, expired, limited });
@@ -183,7 +189,7 @@ export async function evaluateCandidates(
 
 async function visibleRows(rule: ShareRule, includeHtml = false) {
   const { candidates } = await evaluateCandidates(rule, includeHtml);
-  return candidates.filter(c => c.result.allowed && !c.expired && !c.limited).map(c => c.email);
+  return candidates.filter((c) => c.result.allowed && !c.expired && !c.limited).map((c) => c.email);
 }
 
 export async function getFilteredPublicEmails(

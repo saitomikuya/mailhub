@@ -58,7 +58,10 @@ function Unlock({ unlock }: { unlock: (secret: string) => Promise<void> }) {
         placeholder="请输入分享人提供的口令"
       />
       <Feedback error={error} />
-      <button className="btn btn-primary min-h-11 w-full text-sm" disabled={busy || !passcode.trim()}>
+      <button
+        className="btn btn-primary min-h-11 w-full text-sm"
+        disabled={busy || !passcode.trim()}
+      >
         {busy && <Spinner />}查看分享
       </button>
     </form>
@@ -136,7 +139,9 @@ function ReceiptList({
   const mail = current || rows[0];
   return (
     <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[325px_minmax(0,1fr)]">
-      <section className={cn("panel min-w-0 p-3 lg:sticky lg:top-5", !!current && "hidden lg:block")}>
+      <section
+        className={cn("panel min-w-0 p-3 lg:sticky lg:top-5", !!current && "hidden lg:block")}
+      >
         <SearchField
           value={q}
           onChange={setQ}
@@ -208,8 +213,21 @@ export function PublicShareClient({
   initialFailure?: Failure;
   initialBody?: InitialPublicBody;
 }) {
-  const { api, data, unlock, failure, notice, refresh, refreshing, cooldown, load, connected, offline, checked, waiting } =
-    useShare(token, { data: initialData, failure: initialFailure });
+  const {
+    api,
+    data,
+    unlock,
+    failure,
+    notice,
+    refresh,
+    refreshing,
+    cooldown,
+    load,
+    connected,
+    offline,
+    checked,
+    waiting,
+  } = useShare(token, { data: initialData, failure: initialFailure });
   const { rule, emails } = data || {};
   useEffect(() => {
     document.title = rule ? rule.name + " · MailHub" : "邮件分享 · MailHub";
@@ -256,13 +274,19 @@ export function PublicShareClient({
           ) : (
             <span className="inline-flex items-center gap-2 text-xs text-quiet">
               <span
-                className={cn("size-1.5 rounded-full", connected ? "bg-emerald-600" : "bg-amber-600")}
+                className={cn(
+                  "size-1.5 rounded-full",
+                  connected ? "bg-emerald-600" : "bg-amber-600",
+                )}
               />
               {offline ? "连接中断，正在恢复" : connected ? "实时更新" : "连接中"}
             </span>
           )}
         </header>
-        <div className="mb-5 mt-8 flex items-start justify-between gap-3 sm:mt-10" data-sensitive="">
+        <div
+          className="mb-5 mt-8 flex items-start justify-between gap-3 sm:mt-10"
+          data-sensitive=""
+        >
           <div className="min-w-0">
             <h1 className="break-anywhere text-[22px] font-semibold leading-snug tracking-tight sm:text-[26px]">
               {rule.name}
@@ -277,7 +301,12 @@ export function PublicShareClient({
                 {!rule.single && (
                   <span>
                     {windowLabel(rule.timeWindowMinutes)} · {emails.length} 封
-                    {checked && <span suppressHydrationWarning> · 上次更新 {new Date(checked).toLocaleTimeString("zh-CN")}</span>}
+                    {checked && (
+                      <span suppressHydrationWarning>
+                        {" "}
+                        · 列表更新于 {new Date(checked).toLocaleTimeString("zh-CN")}
+                      </span>
+                    )}
                   </span>
                 )}
                 {rule.expiresAt && (
@@ -289,7 +318,9 @@ export function PublicShareClient({
               </div>
             )}
           </div>
-          {!rule.single && <Refresh refreshing={refreshing || waiting} cooldown={cooldown} refresh={refresh} />}
+          {!rule.single && (
+            <Refresh refreshing={refreshing || waiting} cooldown={cooldown} refresh={refresh} />
+          )}
         </div>
         <Feedback error={failure?.message} retry={() => void load(true)} className="mb-4" />
         {notice && (
@@ -300,13 +331,7 @@ export function PublicShareClient({
         {!emails.length ? (
           <div className="panel">
             <Empty
-              title={
-                rule.single
-                  ? "这封邮件已不可用"
-                  : otp
-                    ? "暂未收到验证码"
-                    : "暂无新邮件"
-              }
+              title={rule.single ? "这封邮件已不可用" : otp ? "暂未收到验证码" : "暂无新邮件"}
               icon={
                 rule.single ? undefined : (
                   <span className="relative flex size-6 items-center justify-center">
@@ -340,7 +365,13 @@ export function PublicShareClient({
             )}
           </section>
         ) : (
-          <ReceiptList key={rule.version} api={api} rule={rule} emails={emails} initialBody={initialBody} />
+          <ReceiptList
+            key={rule.version}
+            api={api}
+            rule={rule}
+            emails={emails}
+            initialBody={initialBody}
+          />
         )}
       </div>
     </main>

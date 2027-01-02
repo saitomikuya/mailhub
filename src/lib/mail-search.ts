@@ -12,7 +12,10 @@ const busy = () => new RequestError("搜索较多，请稍后重试", 503);
 
 async function acquire(signal?: AbortSignal) {
   if (signal?.aborted) throw expired();
-  if (active < slots) { active++; return; }
+  if (active < slots) {
+    active++;
+    return;
+  }
   if (queue.size >= 24) throw busy();
   await new Promise<void>((resolve, reject) => {
     const finish = (reason?: RequestError) => {
@@ -36,28 +39,33 @@ export async function withSearchSlot<T>(run: (db: Reader) => Promise<T>, signal?
   await acquire(signal);
   try {
     if (signal?.aborted) throw expired();
-    return await getDb().transaction(async tx => {
-      await tx.execute(sql`SET LOCAL statement_timeout = '4s'`);
-      if (!signal || slots === 1) return run(tx);
-      const processId = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
-      const pid = processId.rows[0].pid;
-      let stopping: Promise<unknown> | undefined;
-      const cancel = () => {
-        // Keep the transaction's connection checked out until cancellation
-        // has completed, so another request can never inherit this signal.
-        const pool = getPool();
-        if (pool.idleCount > 0 || pool.totalCount < (pool.options.max ?? 10))
-          stopping = pool.query("SELECT pg_cancel_backend($1) WHERE $1 <> pg_backend_pid()", [pid]).catch(() => null);
-      };
-      if (signal.aborted) throw expired();
-      signal.addEventListener("abort", cancel, { once: true });
-      try {
-        return await run(tx);
-      } finally {
-        signal.removeEventListener("abort", cancel);
-        await stopping;
-      }
-    }, { accessMode: "read only" });
+    return await getDb().transaction(
+      async (tx) => {
+        await tx.execute(sql`SET LOCAL statement_timeout = '4s'`);
+        if (!signal || slots === 1) return run(tx);
+        const processId = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
+        const pid = processId.rows[0].pid;
+        let stopping: Promise<unknown> | undefined;
+        const cancel = () => {
+          // Keep the transaction's connection checked out until cancellation
+          // has completed, so another request can never inherit this signal.
+          const pool = getPool();
+          if (pool.idleCount > 0 || pool.totalCount < (pool.options.max ?? 10))
+            stopping = pool
+              .query("SELECT pg_cancel_backend($1) WHERE $1 <> pg_backend_pid()", [pid])
+              .catch(() => null);
+        };
+        if (signal.aborted) throw expired();
+        signal.addEventListener("abort", cancel, { once: true });
+        try {
+          return await run(tx);
+        } finally {
+          signal.removeEventListener("abort", cancel);
+          await stopping;
+        }
+      },
+      { accessMode: "read only" },
+    );
   } finally {
     const next = queue.values().next().value;
     if (next) next();

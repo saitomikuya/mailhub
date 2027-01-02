@@ -19,6 +19,8 @@ describe("short-lived confirmations", () => {
       const proof = issueIntent("bulk", "owner", 7);
       vi.advanceTimersByTime(120_001);
       expect(matchesIntent("bulk", "owner", 7, proof)).toBe(false);
-    } finally { vi.useRealTimers(); }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

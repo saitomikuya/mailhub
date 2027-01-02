@@ -24,8 +24,11 @@ export function matchesIntent(purpose: string, sessionId: string, value: unknown
   if (!proof || proof.length > 1024) return false;
   try {
     const info = decryptJson<Intent>(proof);
-    return info.tag === "mailhub:intent:1" && info.until > Date.now() &&
-      timingSafeEqualStr(info.digest, digest(purpose, sessionId, value));
+    return (
+      info.tag === "mailhub:intent:1" &&
+      info.until > Date.now() &&
+      timingSafeEqualStr(info.digest, digest(purpose, sessionId, value))
+    );
   } catch {
     return false;
   }
