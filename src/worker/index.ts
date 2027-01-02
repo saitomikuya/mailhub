@@ -2,15 +2,7 @@ import { randomUUID } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import { Client } from "pg";
 import { and, asc, eq, lt, lte, isNull, or, sql } from "drizzle-orm";
-import {
-  closeDb,
-  getDb,
-  getPool,
-  getDatabaseUrl,
-  withAccountLock,
-  withSyncSlot,
-  type AccountLock,
-} from "@/db";
+import { closeDb, getDb, getPool, getDatabaseUrl, withSyncSlot, type AccountLock } from "@/db";
 import { runMigrations } from "@/db/migrate";
 import { closePubSub, subscribeEvents, type SyncRequestEvent } from "@/db/pubsub";
 import { accounts, adminSessions } from "@/db/schema";
@@ -19,8 +11,8 @@ import { processFlagJobs } from "@/lib/mail/flags";
 import { CapacityControl, sampleHost } from "@/lib/mail/host-pressure";
 import { isPermanentAuthError } from "@/lib/mail/backoff";
 import { ImapIdleManager } from "@/lib/mail/imap";
-import { withProvider } from "@/lib/mail/provider-policy";
-import { credentialGuard, decodeCredentials, syncAccount, providerFailure } from "@/lib/mail/sync";
+import { decodeCredentials, syncAccount } from "@/lib/mail/sync";
+import { admitIdle } from "./admit-idle";
 import {
   claimSync,
   renewLease,
@@ -146,34 +138,7 @@ async function pump() {
 
 const idle = new ImapIdleManager(
   (account) => track(() => requestSync("idle", [account]), "idle-wake"),
-  async (row, connect) => {
-    const admitted = await withAccountLock(
-      row.id,
-      async () => {
-        const [box] = await getDb().select().from(accounts).where(eq(accounts.id, row.id));
-        if (
-          !box ||
-          box.status !== "active" ||
-          box.authBlocked ||
-          (box.retryAt && box.retryAt.getTime() > Date.now()) ||
-          isPermanentAuthError(box.lastError) ||
-          JSON.stringify(decodeCredentials(box.credentialsEnc)) !== JSON.stringify(row.credentials)
-        )
-          return;
-        const guard = credentialGuard(row.id, box.credentialsEnc);
-        try {
-          await withProvider(guard.context, connect);
-        } catch (err) {
-          await providerFailure(row.id, guard.credentials(), err, "idle");
-          throw err;
-        }
-      },
-      true,
-    );
-    // Only a failed local lock returns null. Skips (paused, cooldown,
-    // credentials changed) and real provider failures must not be retried.
-    if (admitted === null) return "busy" as const;
-  },
+  admitIdle,
 );
 
 async function reconcileIdle() {

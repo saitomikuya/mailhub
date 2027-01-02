@@ -415,7 +415,7 @@ interface IdleEntry {
   credHash: string;
   timer?: ReturnType<typeof setTimeout>;
 }
-type IdleTarget = { id: string; credentials: ImapCredentials };
+export type IdleTarget = { id: string; credentials: ImapCredentials };
 function hashCredentials(creds: ImapCredentials) {
   return crypto.createHash("sha256").update(JSON.stringify(creds)).digest("hex");
 }
@@ -493,8 +493,8 @@ export class ImapIdleManager {
         });
       });
       if (result === "busy" && !entry.stopped && !entry.client && waits < 5) {
-        // Startup polling can take every slot. Retain the reserved IDLE
-        // position and retry only local admission, with a bounded stagger.
+        // Give scheduled syncs priority when capacity or the local login
+        // budget is exhausted. Never retry a rejected provider login here.
         // Each successful admission rechecks credentials, status and quotas.
         entry.timer = setTimeout(
           () => void this.start(row, entry, waits + 1),

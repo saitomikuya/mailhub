@@ -440,7 +440,10 @@ async function syncLoad({ mode, db, env, imap, start, waitFor, cookie }, sample,
     "all scheduled sync jobs",
     n * 850 + 30000,
   );
-  if (mode === "idle") await delay(6000);
+  // Count established IDLE subscriptions, not sockets still logging in.
+  // The bounded local retries must recover before the next 60 s reconcile.
+  if (mode === "idle")
+    await waitFor(() => imap.idling() === 3, "all three IDLE subscriptions", 12000);
   const arrivals = imap.arrivals;
   const rate = Math.max(
     ...arrivals.map((t) => arrivals.filter((v) => v >= t && v < t + 1000).length),
@@ -463,9 +466,16 @@ async function syncLoad({ mode, db, env, imap, start, waitFor, cookie }, sample,
   assert.equal(statsRow.synced, target);
   assert(rate <= 8);
   if (mode === "idle") {
-    assert(imap.active() <= 3 && imap.active() > 0);
+    assert.equal(imap.active(), 3);
+    assert.equal(imap.idling(), 3);
     assert(imap.stats.peak <= 7);
-    assert(imap.logins.length <= target + 3);
+    assert.equal(imap.logins.length, target + 3);
+    // imap-1 through imap-3 map to the zero-based fixture users 0 to 2.
+    assert.equal(imap.syntheticLogins.size, target);
+    for (let index = 0; index < n; index++) {
+      const count = imap.syntheticLogins.get(index) ?? 0;
+      assert(index < 3 ? count === 0 : count === 1 || count === 2);
+    }
     assert.equal(
       (
         await db.query(

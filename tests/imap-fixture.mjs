@@ -4,8 +4,10 @@ import { once } from "node:events";
 
 export async function imapFixture() {
   const connections = new Set();
+  const idling = new Set();
   const changes = [];
   const logins = [];
+  const syntheticLogins = new Map();
   const arrivals = [];
   const stats = { peak: 0, greetingDelay: 0, empty: false };
   const raw = [
@@ -22,7 +24,10 @@ export async function imapFixture() {
     connections.add(socket);
     arrivals.push(Date.now());
     stats.peak = Math.max(stats.peak, connections.size);
-    socket.on("close", () => connections.delete(socket));
+    socket.on("close", () => {
+      connections.delete(socket);
+      idling.delete(socket);
+    });
     socket.on("error", () => socket.destroy());
     const line = (s) => socket.write(s + "\r\n");
     const capability = "IMAP4rev1 IDLE MOVE SPECIAL-USE";
@@ -39,6 +44,7 @@ export async function imapFixture() {
         const cmd = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
         if (cmd === "DONE") {
+          idling.delete(socket);
           line(idle + " OK IDLE complete");
           continue;
         }
@@ -47,6 +53,8 @@ export async function imapFixture() {
         if (op === "CAPABILITY") line("* CAPABILITY " + capability);
         else if (op === "LOGIN") {
           logins.push(Date.now());
+          const user = cmd.match(/\buser(\d+)@example\.invalid\b/)?.[1];
+          if (user) syntheticLogins.set(+user, (syntheticLogins.get(+user) ?? 0) + 1);
           if (cmd.includes("rejected-credential")) {
             line(tag + " NO [AUTHENTICATIONFAILED] invalid credential");
             continue;
@@ -63,6 +71,7 @@ export async function imapFixture() {
           line("* OK [UIDVALIDITY 101]");
           line("* OK [UIDNEXT 2]");
         } else if (op === "IDLE") {
+          idling.add(socket);
           idle = tag;
           line("+ idling");
           continue;
@@ -92,9 +101,11 @@ export async function imapFixture() {
     port: server.address().port,
     changes,
     logins,
+    syntheticLogins,
     arrivals,
     stats,
     active: () => connections.size,
+    idling: () => idling.size,
     close() {
       for (const socket of connections) socket.destroy();
       server.close();
