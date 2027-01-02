@@ -36,12 +36,27 @@ export function getDb(): NodePgDatabase<typeof schema> {
   return dbInstance;
 }
 
-// Session-level locks must not occupy connections needed for the actual queries.
-// This also caps provider concurrency across manual sync, refresh and worker jobs.
+export type AccountLock = <T>(id: string, action: () => Promise<T>) => Promise<T | null>;
+
 export async function withAccountLock<T>(
   accountId: string,
   task: () => Promise<T>,
   providerTask = false,
+): Promise<T | null> {
+  return withLockSession(providerTask ? "provider" : "account", (lock) => lock(accountId, task));
+}
+
+// Reserve provider capacity BEFORE claiming a job. Otherwise idle peers
+// continuously claim, fail to acquire capacity, and reschedule the whole queue.
+export function withSyncSlot<T>(task: (lock: AccountLock) => Promise<T>) {
+  return withLockSession("sync", task);
+}
+
+// Use one dedicated connection for both locks so provider work never holds
+// connections needed for application queries or waits for a second lock client.
+async function withLockSession<T>(
+  kind: "account" | "provider" | "sync",
+  task: (lock: AccountLock) => Promise<T>,
 ): Promise<T | null> {
   if (!lockPool) {
     lockPool = new Pool({
@@ -55,31 +70,44 @@ export async function withAccountLock<T>(
   }
   const client = await lockPool.connect();
   let slot: number | undefined;
-  let locked = false;
+  let locked: string | undefined;
   let failed = false;
   const onError = () => {
     failed = true;
   };
   client.on("error", onError);
   try {
-    if (providerTask) {
+    if (kind !== "account") {
+      // All workers, IDLE handshakes and flag writes compete for the same
+      // numbered slots. Expired heartbeats cannot pin a reduced budget.
       const result = await client.query(
-        "select i from generate_series(1,4) i where pg_try_advisory_lock(38117,i) limit 1",
+        `select i from generate_series(1,case when $1::boolean or exists (
+            select 1 from mail_sync_jobs where state='queued' and ready_at<=now()
+          ) then (select least(4,greatest(1,coalesce(min(provider_limit),4)))::int
+          from mail_worker where seen_at>now()-interval '55 seconds') else 0 end) i
+          where pg_try_advisory_lock(38117,i) limit 1`,
+        [kind === "provider"],
       );
       slot = result.rows[0]?.i;
       if (!slot) return null;
     }
-    const { rows } = await client.query(
-      "select pg_try_advisory_lock(hashtextextended($1, 0)) as ok",
-      ["account:" + accountId],
-    );
-    locked = rows[0].ok;
-    if (!locked) return null;
-    return await task();
+    let attempted = false;
+    return await task(async (id, action) => {
+      if (attempted || failed) return null;
+      attempted = true;
+      const key = "account:" + id;
+      const { rows } = await client.query(
+        "select pg_try_advisory_lock(hashtextextended($1, 0)) as ok",
+        [key],
+      );
+      if (!rows[0].ok) return null;
+      locked = key;
+      return action();
+    });
   } finally {
     if (locked && !failed) {
       await client
-        .query("select pg_advisory_unlock(hashtextextended($1, 0))", ["account:" + accountId])
+        .query("select pg_advisory_unlock(hashtextextended($1, 0))", [locked])
         .catch(() => {
           failed = true;
         });

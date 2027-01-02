@@ -2,12 +2,21 @@ import { randomUUID } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import { Client } from "pg";
 import { and, asc, eq, lt, lte, isNull, or, sql } from "drizzle-orm";
-import { closeDb, getDb, getPool, getDatabaseUrl, withAccountLock } from "@/db";
+import {
+  closeDb,
+  getDb,
+  getPool,
+  getDatabaseUrl,
+  withAccountLock,
+  withSyncSlot,
+  type AccountLock,
+} from "@/db";
 import { runMigrations } from "@/db/migrate";
 import { closePubSub, subscribeEvents, type SyncRequestEvent } from "@/db/pubsub";
 import { accounts, adminSessions } from "@/db/schema";
 import { getDataDir } from "@/lib/storage";
 import { processFlagJobs } from "@/lib/mail/flags";
+import { CapacityControl, sampleHost } from "@/lib/mail/host-pressure";
 import { isPermanentAuthError } from "@/lib/mail/backoff";
 import { ImapIdleManager } from "@/lib/mail/imap";
 import { withProvider } from "@/lib/mail/provider-policy";
@@ -31,7 +40,10 @@ const tasks = new Set<Promise<void>>();
 const timers: ReturnType<typeof setInterval>[] = [];
 let pumping = false;
 let running = 0;
-let pressure = false;
+const capacity = new CapacityControl();
+let slots = 1;
+let writing = false;
+let flagsDue = false;
 function track(work: () => Promise<unknown>, name: string) {
   if (stopping) return;
   const task = work()
@@ -57,10 +69,10 @@ function every(ms: number, name: string, fn: () => Promise<void>, immediate = tr
   if (immediate) run();
 }
 
-async function processClaim(job: Claim) {
+async function processClaim(job: Claim, lock: AccountLock) {
   const timer = setInterval(() => track(() => renewLease(job), "lease"), 30000);
   try {
-    const result = await syncAccount(job.account_id);
+    const result = await syncAccount(job.account_id, lock);
     if (result.paused) await finishSync(job, "cancelled");
     else if (result.busy || result.retryAt || result.hasMore)
       await finishSync(
@@ -72,7 +84,7 @@ async function processClaim(job: Claim) {
           ? Math.max(500, result.retryAt.getTime() - Date.now())
           : result.busy
             ? 1500
-            : pressure
+            : slots < 4
               ? 15000
               : 1250,
       );
@@ -88,18 +100,44 @@ async function pump() {
   if (pumping || stopping) return;
   pumping = true;
   try {
-    while (!stopping && running < (pressure ? 2 : 4)) {
-      const job = await claimSync();
-      if (!job) break;
+    while (!stopping && running < slots) {
+      // Reserve the next free slot for due writes, then return it to sync.
+      // This keeps both queues moving even with only one available slot.
+      if (flagsDue && !writing) {
+        const lanes = Math.min(slots - running, slots < 4 ? 1 : 2);
+        flagsDue = false;
+        writing = true;
+        running += lanes;
+        track(async () => {
+          try {
+            await processFlagJobs(lanes, slots < 4 ? 1 : 100);
+          } finally {
+            writing = false;
+            running -= lanes;
+            track(pump, "drain");
+          }
+        }, "flags");
+        continue;
+      }
       running++;
       track(async () => {
+        let claimed = false;
         try {
-          await processClaim(job);
+          await withSyncSlot(async (lock) => {
+            if (stopping) return;
+            const job = await claimSync();
+            if (!job) return;
+            claimed = true;
+            track(pump, "fill");
+            await processClaim(job, lock);
+          });
         } finally {
           running--;
-          track(pump, "drain");
+          if (claimed) track(pump, "drain");
         }
       }, "sync");
+      // Speculate one lane only. A real claim above will fill the next lane.
+      break;
     }
   } finally {
     pumping = false;
@@ -200,20 +238,34 @@ async function reconcileIdle() {
 
 async function heartbeat() {
   const pool = getPool();
-  const disk = await statfs(getDataDir()).catch(() => null);
+  const dbWait = pool.waitingCount;
+  const [host, disk, recent] = await Promise.all([
+    sampleHost(),
+    statfs(getDataDir()).catch(() => null),
+    pool.query(`select coalesce(sum(throttled),0)::int as limited from mail_traffic
+      where minute>=now()-interval '2 minutes'`),
+  ]);
   const space = disk ? disk.bsize * disk.bavail : null;
+  const decision = capacity.update({
+    ...host,
+    dbWait,
+    freeBytes: space,
+    limited: recent.rows[0].limited,
+  });
   const { rows } = await pool.query(
-    `insert into mail_worker(id,seen_at,idle,free_bytes,db_wait)
-    values($1,now(),$2,$3,$4) on conflict(id) do update set seen_at=now(),idle=excluded.idle,
-      free_bytes=excluded.free_bytes,db_wait=excluded.db_wait
-    returning (select coalesce(sum(throttled),0) from mail_traffic where minute>=now()-interval '2 minutes') as limited`,
-    [id, idle.connected, space, pool.waitingCount],
+    `insert into mail_worker(id,seen_at,idle,free_bytes,db_wait,provider_limit,pressure_reason)
+    values($1,now(),$2,$3,$4,$5,$6) on conflict(id) do update set seen_at=now(),idle=excluded.idle,
+      free_bytes=excluded.free_bytes,db_wait=excluded.db_wait,
+      provider_limit=excluded.provider_limit,pressure_reason=excluded.pressure_reason
+    returning (select coalesce(min(provider_limit),4) from mail_worker
+      where id<>$1 and seen_at>now()-interval '55 seconds') as peer`,
+    [id, idle.connected, space, dbWait, decision.limit, decision.reason],
   );
-  pressure =
-    pool.waitingCount > 2 || rows[0].limited >= 3 || (space !== null && space < 512 * 1024 * 1024);
+  slots = Math.max(1, Math.min(decision.limit, rows[0].peer));
 }
 async function main() {
   if (process.env.AUTO_MIGRATE !== "false") await runMigrations();
+  await heartbeat();
   const unsubscribe = subscribeEvents("sync_request", (payload) => {
     let event: SyncRequestEvent;
     try {
@@ -224,14 +276,24 @@ async function main() {
     if (event.accountId) track(() => requestSync("initial", [event.accountId]), "request");
     else track(pump, "wake");
   });
-  every(15000, "heartbeat", heartbeat);
+  every(15000, "heartbeat", heartbeat, false);
   every(tick, "schedule", async () => {
     await reconcileQueue();
-    if (!pressure || !running) await requestSync("timer");
+    // Do not starve due accounts behind a long-running sync under pressure.
+    await requestSync("timer", undefined, false, slots < 4 ? slots * 25 : 250);
     await pump();
   });
   every(2000, "drain", pump, false);
-  every(2500, "flags", processFlagJobs, false);
+  every(
+    2500,
+    "flags",
+    async () => {
+      if (writing) return;
+      flagsDue = true;
+      await pump();
+    },
+    false,
+  );
   every(60000, "idle", reconcileIdle);
   every(30 * 60000, "prune", async () => {
     await getDb().delete(adminSessions).where(lt(adminSessions.expiresAt, new Date()));

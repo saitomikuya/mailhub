@@ -23,12 +23,17 @@ function terms(params: URLSearchParams) {
 }
 
 export async function workerHealth() {
-  const { rows } = await getPool().query(`select
-    exists(select 1 from mail_worker where seen_at>now()-interval '55 seconds') online,
+  const { rows } = await getPool().query(`with live as (
+    select * from mail_worker where seen_at>now()-interval '55 seconds'
+  ) select
+    exists(select 1 from live) online,
     (select max(seen_at) from mail_worker) as "seenAt",
-    (select sum(idle)::int from mail_worker where seen_at>now()-interval '55 seconds') as idle,
-    (select min(free_bytes)::float8 from mail_worker where seen_at>now()-interval '55 seconds') as "freeBytes",
-    (select max(db_wait)::int from mail_worker where seen_at>now()-interval '55 seconds') as "dbWait", queues.*,traffic.*
+    (select sum(idle)::int from live) as idle,
+    (select min(free_bytes)::float8 from live) as "freeBytes",
+    (select min(provider_limit)::int from live) as "providerLimit",
+    (select pressure_reason from live order by provider_limit,
+      case pressure_reason when 'configured' then 2 when 'recovering' then 1 else 0 end,seen_at desc limit 1) as "pressureReason",
+    (select max(db_wait)::int from live) as "dbWait", queues.*,traffic.*
     from (select count(*) filter(where state='queued')::int as queued,
       count(*) filter(where state='running')::int as running,
       coalesce(extract(epoch from now()-min(requested_at) filter(where state='queued'))::int,0) as "ageSec"

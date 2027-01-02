@@ -80,15 +80,30 @@ export function Pager({
 }
 
 export function WorkerStatus({ health: h }: { health: NonNullable<Mailboxes["health"]> }) {
+  const reasons = {
+    cpu: "处理器繁忙",
+    io: "磁盘读写繁忙",
+    memory: "可用内存较少",
+    disk: "可用空间不足",
+    database: "数据库繁忙",
+    provider: "服务商限流",
+    recovering: "正在逐步恢复",
+    configured: "按配置运行",
+  };
+  const reason = h.pressureReason && reasons[h.pressureReason];
   const message = !h.online
     ? "同步服务未连接，请检查 Worker"
     : h.freeBytes != null && h.freeBytes < 512 * 1024 * 1024
       ? "可用空间不足，请及时清理"
-      : h.ageSec >= 120
-        ? "同步排队时间较长，实际间隔可能延长"
-        : h.limited
-          ? "服务商要求稍候，正在自动退避"
-          : null;
+      : reason && h.pressureReason !== "configured"
+        ? h.pressureReason === "recovering"
+          ? "正在逐步恢复同步速度"
+          : reason + "，已放慢后台同步"
+        : h.ageSec >= 120
+          ? "同步排队时间较长，实际间隔可能延长"
+          : h.limited
+            ? "服务商要求稍候，正在自动退避"
+            : null;
   return (
     <details className="mt-4 rounded-xl border border-line bg-white px-4 text-xs text-quiet">
       <summary
@@ -105,6 +120,11 @@ export function WorkerStatus({ health: h }: { health: NonNullable<Mailboxes["hea
         <ChevronRight className="size-4" />
       </summary>
       <div className="grid gap-2 border-t border-line py-3 leading-5 sm:grid-cols-2">
+        {h.online && h.providerLimit && (
+          <span>
+            同步与标记最多并行 {h.providerLimit} 项{reason ? " · " + reason : ""}
+          </span>
+        )}
         <span>
           最长等待 {h.ageSec} 秒 · IMAP 长连接 {h.idle || 0}
         </span>

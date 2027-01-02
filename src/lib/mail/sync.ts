@@ -1,5 +1,5 @@
 import { and, eq, ne, sql } from "drizzle-orm";
-import { getDb, withAccountLock } from "@/db";
+import { getDb, type AccountLock } from "@/db";
 import { accounts } from "@/db/schema";
 import { decryptJson, encryptJson } from "@/lib/crypto";
 import { isPermanentAuthError, isTransientNetworkError } from "./backoff";
@@ -92,10 +92,10 @@ export async function providerFailure(
 }
 
 const inflight = new Map<string, Promise<SyncResult>>();
-export async function syncAccount(id: string): Promise<SyncResult> {
+export async function syncAccount(id: string, lock: AccountLock): Promise<SyncResult> {
   const existing = inflight.get(id);
   if (existing) return existing;
-  const task = withAccountLock(id, () => perform(id), true)
+  const task = lock(id, () => perform(id))
     .then((r) => r ?? { fetched: 0, inserted: 0, busy: true })
     .finally(() => inflight.delete(id));
   inflight.set(id, task);

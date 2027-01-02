@@ -47,6 +47,8 @@ export interface Mailboxes {
     idle: number;
     freeBytes: number | null;
     dbWait: number;
+    providerLimit: number | null;
+    pressureReason: import("@/lib/mail/host-pressure").PressureReason | null;
   };
   oauthConfigured: { gmail: boolean; outlook: boolean };
   webhookConfigured: boolean;

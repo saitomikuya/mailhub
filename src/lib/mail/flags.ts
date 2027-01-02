@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, lt, lte, ne, notInArray, sql, or, isNull } from 
 import { getDb, withAccountLock } from "@/db";
 import { accounts, emailFlagJobs as jobs, emails } from "@/db/schema";
 import { publishEvent } from "@/db/pubsub";
-import { decryptJson } from "@/lib/crypto";
+import { decryptJson, sha256Hex } from "@/lib/crypto";
 import { credentialGuard, providerFailure } from "./sync";
 import { withProvider } from "./provider-policy";
 import type { AccountCredentials, EmailFlagPatch } from "./types";
@@ -19,6 +19,8 @@ export async function saveEmailFlags(
   ) => Promise<void>,
 ) {
   const removed = new Set<string>();
+  const deliveries = new Set<string>();
+  let allKnown = true;
   const result = await getDb().transaction(
     async (tx) => {
       await verify?.(tx);
@@ -29,6 +31,7 @@ export async function saveEmailFlags(
           id: emails.id,
           accountId: emails.accountId,
           remote: emails.remoteId,
+          delivery: patch.isDeleted ? emails.envelopeTo : sql<null>`null`,
           isRead: emails.isRead,
           isStarred: emails.isStarred,
           isDeleted: emails.isDeleted,
@@ -56,7 +59,13 @@ export async function saveEmailFlags(
           ),
         )
         .returning({ id: emails.id, revision: sql<string>`xmin::text` });
-      if (patch.isDeleted) for (const row of rows) removed.add(row.accountId);
+      if (patch.isDeleted)
+        for (const row of rows) {
+          removed.add(row.accountId);
+          const addr = row.delivery?.trim().toLowerCase();
+          if (!addr) allKnown = false;
+          else if (deliveries.size <= 80) deliveries.add(sha256Hex(addr));
+        }
       const linked = await tx
         .select({ id: accounts.id })
         .from(accounts)
@@ -95,15 +104,26 @@ export async function saveEmailFlags(
     { isolationLevel: "repeatable read" },
   );
   if (result.affected) {
-    await publishEvent(
-      "flags_changed",
-      removed.size ? { accountIds: [...removed], removed: true, view } : { view },
-    );
+    if (!removed.size) await publishEvent("flags_changed", { view });
+    else {
+      // Keep each NOTIFY safely below PostgreSQL's payload limit. Only a
+      // complete set of envelope hashes can narrow the affected audience.
+      const accountIds = [...removed];
+      const hints =
+        allKnown && deliveries.size <= 80 && accountIds.length <= 40 ? [...deliveries] : undefined;
+      for (let i = 0; i < accountIds.length; i += 100)
+        await publishEvent("flags_changed", {
+          accountIds: accountIds.slice(i, i + 100),
+          removed: true,
+          deliveries: hints,
+          view,
+        });
+    }
   }
   return result;
 }
 
-export async function processFlagJobs() {
+export async function processFlagJobs(lanes = 2, maxAccounts = 100) {
   const db = getDb();
   const due = and(
     lt(jobs.attempts, 4),
@@ -128,7 +148,7 @@ export async function processFlagJobs() {
   const { updateGmailFlags } = await import("./gmail");
   const { updateImapFlags } = await import("./imap");
   const { updateOutlookFlags } = await import("./outlook");
-  const work = [...new Set(ready.map((r) => r.accountId))];
+  const work = [...new Set(ready.map((r) => r.accountId))].slice(0, maxAccounts);
   const handle = async () => {
     while (work.length) {
       const accountId = work.shift()!;
@@ -211,5 +231,5 @@ export async function processFlagJobs() {
       );
     }
   };
-  await Promise.all([handle(), handle()]);
+  await Promise.all(Array.from({ length: Math.min(lanes, work.length) }, handle));
 }

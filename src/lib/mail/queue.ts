@@ -53,7 +53,13 @@ async function transaction<T>(work: (client: PoolClient) => Promise<T>) {
 
 // All aliases for a given collector resolve to one row. A paused alias cannot
 // wake up its parent, and a broken parent reference cannot broaden a request.
-async function candidates(client: PoolClient, kind: SyncTrigger, ids?: string[], preview = false) {
+async function candidates(
+  client: PoolClient,
+  kind: SyncTrigger,
+  ids?: string[],
+  preview = false,
+  timerBatch = 250,
+) {
   const periodic = kind === "timer";
   const where = periodic
     ? `a.provider not in ('cloudflare_domain','forward_virtual') and a.status!='paused'
@@ -71,9 +77,9 @@ async function candidates(client: PoolClient, kind: SyncTrigger, ids?: string[],
     a.retry_at as "retryAt",a.sync_due_at as "syncDueAt",a.auth_blocked as "authBlocked",j.state as current
     from accounts a left join mail_sync_jobs j on j.account_id=a.id and j.state in ('queued','running')
     where ${where}
-    ${periodic ? "order by coalesce(a.retry_at,a.sync_due_at,a.last_sync_at,a.created_at),a.id limit 250" : "order by a.id"}
+    ${periodic ? "order by coalesce(a.retry_at,a.sync_due_at,a.last_sync_at,a.created_at),a.id limit $1" : "order by a.id"}
     ${preview ? "" : "for share of a"}`;
-  const rows = (await client.query<Target>(query, ids ? [ids] : [])).rows;
+  const rows = (await client.query<Target>(query, periodic ? [timerBatch] : ids ? [ids] : [])).rows;
   if (!periodic && !preview) {
     // Acquiring account locks can race with a worker finishing its last page.
     // Re-read and lock the jobs under the fresh READ COMMITTED snapshot so an
@@ -154,7 +160,12 @@ export function classifyTargets(rows: Target[], kind: SyncTrigger, now = Date.no
   return { targets, delays, summary };
 }
 
-export async function requestSync(kind: SyncTrigger, ids?: string[], preview = false) {
+export async function requestSync(
+  kind: SyncTrigger,
+  ids?: string[],
+  preview = false,
+  timerBatch = 250,
+) {
   if (preview) {
     // A status read should not queue behind every other visitor's refresh.
     const client = await getPool().connect();
@@ -166,7 +177,7 @@ export async function requestSync(kind: SyncTrigger, ids?: string[], preview = f
     }
   }
   const outcome = await transaction(async (client) => {
-    const rows = await candidates(client, kind, ids, preview);
+    const rows = await candidates(client, kind, ids, preview, timerBatch);
     const { targets, delays, summary } = classifyTargets(rows, kind);
     let runId: string | null = null;
     if (targets.length) {
