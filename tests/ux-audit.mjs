@@ -121,8 +121,9 @@ export async function uxAudit({ origin, db, ids, tokens, cookie, sample, timed }
       await route.continue();
     });
     const search = label("查找邮箱").first();
-    await search.fill("inbox1234@");
-    const account = page.locator(".mailbox-row[title^=inbox1234]").first();
+    const lastMailbox = "inbox" + String(ids.length).padStart(4, "0");
+    await search.fill(lastMailbox + "@");
+    const account = page.locator(".mailbox-row[title^=" + lastMailbox + "]").first();
     await account.click();
     await page.waitForURL("**/admin?accountId=" + ids.at(-1));
     await delay(130);
@@ -220,8 +221,8 @@ export async function uxAudit({ origin, db, ids, tokens, cookie, sample, timed }
     await button("新建分享").click();
     await dialog.waitFor();
     const picker = dialog.getByLabel("搜索邮箱", { exact: true });
-    for (const count of [1234, 501, 500, 499]) {
-      await picker.fill(count === 1234 ? "" : "t" + count);
+    for (const count of [ids.length, 501, 500, 499]) {
+      await picker.fill(count === ids.length ? "" : "t" + count);
       const toggle = button("选中结果 · " + count, dialog);
       await toggle.waitFor();
       assert.equal(await toggle.isDisabled(), count > 500);
@@ -231,7 +232,7 @@ export async function uxAudit({ origin, db, ids, tokens, cookie, sample, timed }
         await button("清空", dialog).click();
       }
     }
-    sample.shareLimits = "499/500/501/1234";
+    sample.shareLimits = "499/500/501/" + ids.length;
     await page.keyboard.press("Escape");
     if (await button("放弃修改", dialog).count()) await button("放弃修改", dialog).click();
     await matrix("shares");

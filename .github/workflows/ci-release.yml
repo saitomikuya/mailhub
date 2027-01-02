@@ -68,6 +68,12 @@ jobs:
           export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)"
           npm run test:integration
 
+      - name: Verify two workers share capacity and recover after contention
+        env:
+          MAILHUB_TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          MAILHUB_TEST_SCALE: pressure
+        run: npm run test:integration
+
   docker:
     name: Multi-Arch Docker (GHCR & Docker Hub)
     needs: test
@@ -111,6 +117,17 @@ jobs:
         run: |
           docker run --rm --init --network host --shm-size=768m \
             -e MAILHUB_TEST_DATABASE_URL -e MAILHUB_TEST_STANDALONE_ROOT=1 -e MAILHUB_TEST_BROWSER=1 \
+            -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/tests:/app/tests:ro" \
+            mailhub:verify node scripts/integration.mjs
+
+      - name: Exercise concurrent sharing and inbox searches under a shared CPU and memory limit
+        env:
+          MAILHUB_TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+        run: |
+          docker run --rm --init --network host --cpus=1.5 --memory=900m \
+            -e MAILHUB_TEST_DATABASE_URL -e MAILHUB_TEST_STANDALONE_ROOT=1 \
+            -e MAILHUB_TEST_SCALE=shared -e MAILHUB_TEST_REPORT=/tmp/shared.json \
+            -e MAILHUB_TEST_NEIGHBOR=1 -e MAILHUB_TEST_BUDGETS=1 \
             -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/tests:/app/tests:ro" \
             mailhub:verify node scripts/integration.mjs
 

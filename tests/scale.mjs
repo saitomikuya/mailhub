@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import { randomBytes, createHash } from "node:crypto";
 import { get as requestStream } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 const unique = () => randomBytes(12).toString("hex");
 const rounds = 20;
+// Synthetic release fixture. Each scenario exercises a different bottleneck.
+const large = 1500;
 const fmt = (n) => +n.toFixed(2);
 function stats(values) {
   const ordered = [...values].sort((a, b) => a - b);
@@ -44,7 +47,7 @@ async function seed(db, n, m, r, domain = false) {
       case when x%7=1 then '{"codes":[{"code":"318405","label":"验证码","confidence":1,"source":"heuristic"}],"actionLinks":[]}'::jsonb
       when x%7=2 then '{"codes":[],"actionLinks":[],"receiptSummary":{"amount":"$29.50"}}'::jsonb
       else '{"codes":[],"actionLinks":[]}'::jsonb end from batch`,
-      [lo, Math.min(m, lo + 4999), n, domain, domain ? 1234 : 523, stamp],
+      [lo, Math.min(m, lo + 4999), n, domain, domain ? r : 523, stamp],
     );
   }
   const tokens = Array.from({ length: r }, unique);
@@ -158,7 +161,7 @@ export async function scaleSuite(ctx) {
   );
   const sample = {};
   const out = process.env.MAILHUB_TEST_REPORT || "reports/scale.json";
-  await mkdir("reports", { recursive: true });
+  await mkdir(dirname(out), { recursive: true });
   const save = async () => writeFile(out, JSON.stringify(sample, null, 2) + "\n");
   const timed = async (path, method = "GET") => {
     const start = performance.now();
@@ -185,23 +188,29 @@ export async function scaleSuite(ctx) {
     }
     return { ...stats(values), kb: fmt(last.size / 1024) };
   }
+  if (mode === "shared") {
+    const { runSharedHost } = await import("./shared-host.mjs");
+    await runSharedHost(ctx, { seed, timed, measure, stats, connectStream, sample });
+    await save();
+    return;
+  }
   const publicUrl = (t) => "/api/public/" + t + "?summary=1";
-  if (mode === "sync" || mode === "idle" || mode === "queue") {
+  if (["sync", "idle", "queue", "pressure"].includes(mode)) {
     await syncLoad(ctx, sample, timed, measure);
     await save();
     return;
   }
   if (mode === "streams") {
-    const independent = await seed(db, 1234, 123400, 1234);
+    const independent = await seed(db, large, large * 100, large);
     sample.independent = await testStreams(ctx, independent, timed);
     await save();
-    const domain = await seed(db, 1, 123400, 1234, true);
+    const domain = await seed(db, 1, large * 100, large, true);
     sample.domain = await testStreams(ctx, domain, timed, true);
     await save();
     return;
   }
   if (mode === "ux") {
-    const { ids, tokens } = await seed(db, 1234, 12340, 1234);
+    const { ids, tokens } = await seed(db, large, large * 10, large);
     const { uxAudit } = await import("./ux-audit.mjs");
     await uxAudit({ ...ctx, ids, tokens, sample, timed });
     await save();
@@ -211,7 +220,7 @@ export async function scaleSuite(ctx) {
     [12, 528, 2],
     [100, 10000, 100],
     [500, 50000, 500],
-    [1234, 123400, 1234],
+    [large, large * 100, large],
   ];
   for (const [n, m, r] of sizes) {
     if (mode !== "all" && mode !== String(n)) continue;
@@ -255,7 +264,7 @@ export async function scaleSuite(ctx) {
         .join(" "),
     );
     await save();
-    if (n === 1234) {
+    if (n === large) {
       for (const d of [0, 2, 4, 6]) {
         const guests = [],
           admin = [],
@@ -295,7 +304,7 @@ export async function scaleSuite(ctx) {
       );
       await save();
     }
-    if (n === 1234 && process.env.MAILHUB_TEST_BUDGETS === "1") {
+    if (n === large && process.env.MAILHUB_TEST_BUDGETS === "1") {
       assert(result.first.p95 <= 10, "inbox p95 exceeded 10ms");
       assert(result.rare.p95 <= 50, "first search page p95 exceeded 50ms");
       assert(result.mixed6.guests.p95 <= 100, "mixed visitor p95 exceeded 100ms");
@@ -307,8 +316,8 @@ export async function scaleSuite(ctx) {
     }
   }
   if (mode === "all" || mode === "domain") {
-    console.log("Shared domain", 1234, 123400);
-    const { tokens } = await seed(db, 1, 123400, 1234, true);
+    console.log("Shared domain", large, large * 100);
+    const { tokens } = await seed(db, 1, large * 100, large, true);
     const result = (sample.domain = {});
     for (const key of ["all", "window", "legacy"]) {
       if (key === "window") await db.query("update share_rules set time_window_minutes=15");
@@ -332,7 +341,7 @@ export async function scaleSuite(ctx) {
 }
 
 async function syncLoad({ mode, db, env, imap, start, waitFor, cookie }, sample, timed) {
-  const n = mode === "idle" ? 48 : 1234;
+  const n = mode === "pressure" ? 28 : mode === "idle" ? 48 : large;
   const { encryptJson } = createRequire(import.meta.url)("../dist-worker/lib/crypto.js");
   process.env.ENCRYPTION_KEY = env.ENCRYPTION_KEY;
   const credentials = Array.from({ length: n }, (_, i) =>
@@ -355,6 +364,10 @@ async function syncLoad({ mode, db, env, imap, start, waitFor, cookie }, sample,
   imap.stats.greetingDelay = mode === "idle" ? 80 : 420;
   env.IMAP_IDLE_MAX = mode === "idle" ? "6" : "0";
   env.IMAP_IDLE_PER_HOST = "3";
+  if (mode === "pressure") {
+    const { runPressure } = await import("./pressure.mjs");
+    return runPressure({ db, env, imap, start, waitFor }, sample, timed, n);
+  }
   const path = "/api/accounts/sync-all";
   const submit = async () => timed(path, "POST");
   const unique = [];
@@ -473,6 +486,48 @@ async function syncLoad({ mode, db, env, imap, start, waitFor, cookie }, sample,
   );
 }
 
+function connectStream(origin, streams, token) {
+  const state = { token, pings: 0, updates: 0, rechecks: 0, revoked: 0, ended: false };
+  streams.push(state);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Missing welcome event")), 15000);
+    state.req = requestStream(
+      origin + "/api/public/" + token + "/stream",
+      { agent: false },
+      (res) => {
+        if (res.statusCode !== 200) {
+          clearTimeout(timer);
+          res.resume();
+          return reject(new Error("Stream HTTP " + res.statusCode));
+        }
+        let buffer = "";
+        res.setEncoding("utf8");
+        res.on("data", (part) => {
+          buffer += part;
+          const messages = buffer.split("\n\n");
+          buffer = messages.pop();
+          for (const msg of messages) {
+            if (msg.startsWith("event: connected")) {
+              clearTimeout(timer);
+              resolve(state);
+            }
+            if (msg.startsWith(": ping")) state.pings++;
+            if (msg.startsWith("event: new_email")) state.updates++;
+            if (msg.startsWith("event: revalidate")) state.rechecks++;
+            if (msg.startsWith("event: rule_changed")) state.revoked++;
+          }
+        });
+        res.on("end", () => (state.ended = true));
+        res.on("error", () => (state.error = true));
+      },
+    );
+    state.req.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+}
+
 // One browser connection per visitor, all against the disposable local server.
 async function testStreams(
   { db, origin, cookie, waitFor },
@@ -494,46 +549,7 @@ async function testStreams(
     const feeds = await batches(items, size, read);
     return stats(feeds.map((t) => t.ms));
   }
-  function connect(token) {
-    const state = { token, pings: 0, updates: 0, revoked: 0, ended: false };
-    streams.push(state);
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Missing welcome event")), 15000);
-      state.req = requestStream(
-        origin + "/api/public/" + token + "/stream",
-        { agent: false },
-        (res) => {
-          if (res.statusCode !== 200) {
-            clearTimeout(timer);
-            res.resume();
-            return reject(new Error("Stream HTTP " + res.statusCode));
-          }
-          let buffer = "";
-          res.setEncoding("utf8");
-          res.on("data", (part) => {
-            buffer += part;
-            const messages = buffer.split("\n\n");
-            buffer = messages.pop();
-            for (const msg of messages) {
-              if (msg.startsWith("event: connected")) {
-                clearTimeout(timer);
-                resolve(state);
-              }
-              if (msg.startsWith(": ping")) state.pings++;
-              if (msg.startsWith("event: new_email")) state.updates++;
-              if (msg.startsWith("event: rule_changed")) state.revoked++;
-            }
-          });
-          res.on("end", () => (state.ended = true));
-          res.on("error", () => (state.error = true));
-        },
-      );
-      state.req.on("error", (e) => {
-        clearTimeout(timer);
-        reject(e);
-      });
-    });
-  }
+  const connect = (token) => connectStream(origin, streams, token);
   const active = domain ? tokens.slice(0, 24) : tokens;
   try {
     if (!domain) {
