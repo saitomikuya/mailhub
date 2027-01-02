@@ -427,7 +427,10 @@ export class ImapIdleManager {
     private readonly onNewMessage: (accountId: string) => void,
     // Only the login occupies a provider slot. The persistent connection has
     // its own per-host and global limit and must not starve regular polling.
-    private readonly admit: (account: IdleTarget, connect: () => Promise<void>) => Promise<void>,
+    private readonly admit: (
+      account: IdleTarget,
+      connect: () => Promise<void>,
+    ) => Promise<void | "busy">,
   ) {}
   get connected() {
     return [...this.entries.values()].filter((e) => e.client?.usable).length;
@@ -462,12 +465,13 @@ export class ImapIdleManager {
       entry.timer.unref();
     }
   }
-  private async start(row: IdleTarget, entry: IdleEntry) {
+  private async start(row: IdleTarget, entry: IdleEntry, waits = 0) {
     if (entry.stopped) return;
+    entry.timer = undefined;
     const { id, credentials } = row;
     let release: (() => void) | undefined;
     try {
-      await this.admit(row, async () => {
+      const result = await this.admit(row, async () => {
         if (entry.stopped) return;
         const { auth, updatedCreds } = await resolveImapAuth(credentials);
         if (updatedCreds) entry.credHash = hashCredentials(updatedCreds);
@@ -488,6 +492,17 @@ export class ImapIdleManager {
           if (!entry.stopped && evt.count > evt.prevCount) this.onNewMessage(id);
         });
       });
+      if (result === "busy" && !entry.stopped && !entry.client && waits < 5) {
+        // Startup polling can take every slot. Retain the reserved IDLE
+        // position and retry only local admission, with a bounded stagger.
+        // Each successful admission rechecks credentials, status and quotas.
+        entry.timer = setTimeout(
+          () => void this.start(row, entry, waits + 1),
+          1500 + waits * 1000 + Math.random() * 250,
+        );
+        entry.timer.unref();
+        return;
+      }
       const client = entry.client;
       if (!client || !release) return;
       while (!entry.stopped && client.usable) if (!(await client.idle())) break;
@@ -496,7 +511,7 @@ export class ImapIdleManager {
       // after the next cooldown check, never by an unbounded reconnect loop.
     } finally {
       release?.();
-      this.stop(id, entry);
+      if (!entry.timer) this.stop(id, entry);
     }
   }
   private stop(id: string, entry: IdleEntry) {

@@ -147,7 +147,7 @@ async function pump() {
 const idle = new ImapIdleManager(
   (account) => track(() => requestSync("idle", [account]), "idle-wake"),
   async (row, connect) => {
-    await withAccountLock(
+    const admitted = await withAccountLock(
       row.id,
       async () => {
         const [box] = await getDb().select().from(accounts).where(eq(accounts.id, row.id));
@@ -170,6 +170,9 @@ const idle = new ImapIdleManager(
       },
       true,
     );
+    // Only a failed local lock returns null. Skips (paused, cooldown,
+    // credentials changed) and real provider failures must not be retried.
+    if (admitted === null) return "busy" as const;
   },
 );
 
