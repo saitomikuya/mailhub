@@ -105,7 +105,7 @@ docker compose up -d
 
 ### 快速升级
 
-先备份数据库、邮件文件、配置及密钥。建议将 `MAILHUB_IMAGE` 固定为 `saitomikuya/mailhub:1.2.0` 或经核对的镜像摘要。按[升级步骤](./docs/DEPLOYMENT.md#upgrade)依次替换 Web 和 Worker，保留现有 PostgreSQL。
+先备份数据库、邮件文件、配置及密钥。建议将 `MAILHUB_IMAGE` 固定为 `saitomikuya/mailhub:1.2.1` 或经核对的镜像摘要。按[升级步骤](./docs/DEPLOYMENT.md#upgrade)依次替换 Web 和 Worker，保留现有 PostgreSQL。
 
 ---
 

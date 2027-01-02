@@ -130,7 +130,7 @@ umask 077
 backup="$(mktemp -d ../mailhub-backup-XXXXXXXX)"
 docker inspect mailhub-web --format '{{.Image}}' > "$backup/old-id"
 docker image inspect "$(cat "$backup/old-id")" --format '{{json .RepoDigests}}' > "$backup/old-digests"
-docker pull saitomikuya/mailhub:1.2.0
+docker pull saitomikuya/mailhub:1.2.1
 
 docker compose stop -t 90 worker
 docker compose stop -t 45 web
@@ -145,7 +145,7 @@ docker exec -i mailhub-postgres pg_restore --list < "$backup/db.dump" >/dev/null
 
 ### 切换与核对
 
-在原来的 `.env` 中设置 `MAILHUB_IMAGE=saitomikuya/mailhub:1.2.0`，或填入已核对的 `saitomikuya/mailhub@sha256:…`。Web 和 Worker 使用同一个镜像。以下操作保留已运行的 PostgreSQL。
+在原来的 `.env` 中设置 `MAILHUB_IMAGE=saitomikuya/mailhub:1.2.1`，或填入已核对的 `saitomikuya/mailhub@sha256:…`。Web 和 Worker 使用同一个镜像。以下操作保留已运行的 PostgreSQL。
 
 ```bash
 docker compose up -d --no-deps --wait --wait-timeout 120 web

@@ -11,11 +11,22 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Eye, EyeOff, Inbox, LoaderCircle, MoreHorizontal, Search, X } from "lucide-react";
+import {
+  AlertCircle,
+  Eye,
+  EyeOff,
+  Inbox,
+  LoaderCircle,
+  MoreHorizontal,
+  Search,
+  X,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export function Spinner({ className }: { className?: string }) {
-  return <LoaderCircle aria-label="加载中" className={cn("size-4 shrink-0 animate-spin", className)} />;
+  return (
+    <LoaderCircle aria-label="加载中" className={cn("size-4 shrink-0 animate-spin", className)} />
+  );
 }
 
 export function SkeletonRows({
@@ -85,6 +96,7 @@ export function SecretField({
   label,
   value,
   setValue,
+  inputRef,
   placeholder,
   autoComplete = "off",
   maxLength = 500,
@@ -93,15 +105,16 @@ export function SecretField({
   showToggle = true,
 }: {
   label: string;
-  value: string;
-  setValue: (v: string) => void;
   placeholder?: string;
   autoComplete?: string;
   maxLength?: number;
   required?: boolean;
   minLength?: number;
   showToggle?: boolean;
-}) {
+} & (
+  | { value: string; setValue: (v: string) => void; inputRef?: never }
+  | { inputRef: Ref<HTMLInputElement>; value?: never; setValue?: (v: string) => void }
+)) {
   const [show, setShow] = useState(false);
   const id = useId();
   return (
@@ -110,10 +123,11 @@ export function SecretField({
       <div className="relative">
         <input
           id={id}
+          ref={inputRef}
           className="control pr-11"
           type={show ? "text" : "password"}
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => setValue?.(e.target.value)}
           maxLength={maxLength}
           minLength={minLength}
           autoComplete={autoComplete}

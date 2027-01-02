@@ -261,6 +261,10 @@ async function run() {
   ]) {
     await call(path, { as: "guest", expect: 401 });
   }
+  if (withBrowser && !process.env.MAILHUB_TEST_SCALE) {
+    const { checkSetupForm } = await import("../tests/browser-flow.mjs");
+    await checkSetupForm({ origin, ...login });
+  }
   const setup = await Promise.all(
     ["owner", "contender"].map(async (name) => {
       const res = await fetch(origin + "/api/auth/setup", {

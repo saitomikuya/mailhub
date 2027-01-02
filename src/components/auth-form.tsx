@@ -1,26 +1,45 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Check } from "lucide-react";
 import { messageOf, sendJson } from "@/lib/client";
 import { Brand } from "./brand";
 import { Feedback, Field, SecretField, Spinner } from "./ui";
 
 export function AuthForm({ setup = false }: { setup?: boolean }) {
-  const [username, setUsername] = useState(setup ? "admin" : "");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
+  // Native values survive typing or autofill while the JS bundle loads.
+  // Only enable submission after the client handler is attached.
+  const userInput = useRef<HTMLInputElement>(null);
+  const passwordInput = useRef<HTMLInputElement>(null);
+  const confirmInput = useRef<HTMLInputElement>(null);
+  const [strength, setStrength] = useState(0);
+  const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  function assessPassword(value: string) {
+    setStrength(
+      value.length < 8
+        ? 0
+        : value.length >= 12 && /\d/.test(value) && /[a-zA-Z]/.test(value)
+          ? 2
+          : 1,
+    );
+  }
+  useEffect(() => {
+    if (setup) assessPassword(passwordInput.current?.value ?? "");
+    setReady(true);
+  }, [setup]);
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (!ready || busy) return;
+    const username = userInput.current?.value ?? "";
+    const password = passwordInput.current?.value ?? "";
     if (!username.trim()) {
       setError("请输入用户名");
       return;
     }
-    if (setup && password !== confirm) {
+    if (setup && password !== confirmInput.current?.value) {
       setError("两次输入的密码不一致");
       return;
     }
@@ -45,7 +64,7 @@ export function AuthForm({ setup = false }: { setup?: boolean }) {
           <h1 className="mb-6 text-[24px] font-semibold tracking-tight">
             {setup ? "创建管理员账号" : "登录 MailHub"}
           </h1>
-          <form onSubmit={submit} className="space-y-[18px]">
+          <form method="post" onSubmit={submit} className="space-y-[18px]">
             <Field label="用户名">
               <input
                 name="username"
@@ -55,15 +74,15 @@ export function AuthForm({ setup = false }: { setup?: boolean }) {
                 minLength={setup ? 2 : 1}
                 maxLength={setup ? 64 : undefined}
                 className="control"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                ref={userInput}
+                defaultValue={setup ? "admin" : ""}
                 placeholder="管理员用户名"
               />
             </Field>
             <SecretField
               label="密码"
-              value={password}
-              setValue={setPassword}
+              inputRef={passwordInput}
+              setValue={setup ? assessPassword : undefined}
               autoComplete={setup ? "new-password" : "current-password"}
               placeholder={setup ? "至少 8 位" : "输入密码"}
               required
@@ -73,17 +92,16 @@ export function AuthForm({ setup = false }: { setup?: boolean }) {
             {setup && (
               <>
                 <div className="hint !mt-2 flex items-center gap-1">
-                  {password.length >= 8 && <Check className="size-3.5 text-emerald-700" />}
-                  {password.length < 8
+                  {strength >= 1 && <Check className="size-3.5 text-emerald-700" />}
+                  {strength === 0
                     ? "至少 8 位，建议混合字母、数字和符号"
-                    : password.length >= 12 && /\d/.test(password) && /[a-zA-Z]/.test(password)
+                    : strength === 2
                       ? "密码强度良好"
                       : "使用更长的密码可提高强度"}
                 </div>
                 <SecretField
                   label="确认密码"
-                  value={confirm}
-                  setValue={setConfirm}
+                  inputRef={confirmInput}
                   placeholder="再次输入密码"
                   autoComplete="new-password"
                   required
@@ -95,13 +113,14 @@ export function AuthForm({ setup = false }: { setup?: boolean }) {
             <button
               className="btn btn-primary !mt-7 h-[46px] w-full text-[15px]"
               type="submit"
-              disabled={busy}
+              disabled={!ready || busy}
             >
-              {busy ? <Spinner /> : null}
+              {busy || !ready ? <Spinner /> : null}
               {setup ? "创建账号" : "登录"}
-              {!busy && <ArrowRight />}
+              {ready && !busy && <ArrowRight />}
             </button>
           </form>
+          <noscript>请启用 JavaScript 后重新加载页面。</noscript>
         </section>
         <footer className="mt-6 flex justify-center gap-6 text-[13px] text-quiet">
           <Link href="/privacy" className="hover:text-accent">

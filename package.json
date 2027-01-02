@@ -1,6 +1,6 @@
 {
   "name": "mailhub",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Self-hosted multi-account email aggregator and secure public OTP/receipt sharing tool",
   "scripts": {
