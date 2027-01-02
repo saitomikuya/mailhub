@@ -100,7 +100,7 @@ export default function AccountsPage() {
   const { data, loading, error, reload, switching } = useAdminList<Mailboxes>(
     "/api/accounts",
     page,
-    { q: term, group, status },
+    { q: term, group, status, links: "count" },
   );
   const { sync, syncing } = useSync(reload);
   const choices = useResource<{ accounts: Mailbox[] }>(
@@ -529,17 +529,15 @@ export default function AccountsPage() {
                               )}
                             </span>
                           </Link>
-                          {!!box.shareRuleNames?.length && (
+                          {!!box.shareCount && (
                             <Link
                               href={"/admin/shares?account=" + box.id}
                               prefetch={false}
                               className="hidden min-h-11 shrink-0 items-center justify-center rounded-lg px-1.5 text-xs font-medium text-accent sm:inline-flex hover:bg-blue-50 focus-visible:ring-2"
-                              title={box.shareRuleNames.join("、")}
-                              aria-label={
-                                box.email + " 关联 " + box.shareRuleNames.length + " 个分享"
-                              }
+                              title="查看关联分享"
+                              aria-label={box.email + " 关联 " + box.shareCount + " 个分享"}
                             >
-                              {box.shareRuleNames.length} 个分享
+                              {box.shareCount} 个分享
                             </Link>
                           )}
                         </div>
@@ -554,16 +552,14 @@ export default function AccountsPage() {
                             <span className="tag tag-accent sm:!hidden">总收集</span>
                           )}
                           <div className="lg:w-24">{tag}</div>
-                          {!!box.shareRuleNames?.length && (
+                          {!!box.shareCount && (
                             <Link
                               href={"/admin/shares?account=" + box.id}
                               prefetch={false}
                               className="inline-flex min-h-11 items-center font-medium text-accent sm:hidden"
-                              aria-label={
-                                box.email + " 关联 " + box.shareRuleNames.length + " 个分享"
-                              }
+                              aria-label={box.email + " 关联 " + box.shareCount + " 个分享"}
                             >
-                              {box.shareRuleNames.length} 个分享
+                              {box.shareCount} 个分享
                             </Link>
                           )}
                           <span

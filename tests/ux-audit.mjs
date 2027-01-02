@@ -139,6 +139,11 @@ export async function uxAudit({ origin, db, ids, tokens, cookie, sample, timed }
       (m) => m.envelopeTo && !m.isRead,
     );
     const address = label("按收件地址筛选");
+    await address.fill("client499");
+    await page
+      .locator('#cf-recipient-list option[value="client499@notify.example.invalid"]')
+      .waitFor({ state: "attached" });
+    assert.equal(await page.locator("#cf-recipient-list option").count(), 1);
     await address.fill(domainMail.envelopeTo);
     assert(await select.isDisabled(), "bulk action enabled during address debounce");
     await page.waitForFunction(

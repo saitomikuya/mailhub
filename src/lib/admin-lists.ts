@@ -106,9 +106,15 @@ export async function adminAccounts(params: URLSearchParams) {
       authBlocked: accounts.authBlocked,
       syncWarning: accounts.syncWarning,
       childCount: sql<number>`(select count(*)::int from accounts c where c.parent_catch_all_id=accounts.id)`,
-      shareRuleNames: sql<
-        string[]
-      >`array(select r.name from share_rules r where r.account_ids ? accounts.id::text order by r.created_at desc)`,
+      ...(params.get("links") === "count"
+        ? {
+            shareCount: sql<number>`(select count(*)::int from share_rules r where r.account_ids ? accounts.id::text)`,
+          }
+        : {
+            shareRuleNames: sql<
+              string[]
+            >`array(select r.name from share_rules r where r.account_ids ? accounts.id::text order by r.created_at desc)`,
+          }),
     })
     .from(accounts)
     .where(where)

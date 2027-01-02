@@ -33,7 +33,7 @@ async function acquire(signal?: AbortSignal) {
   });
 }
 
-type Reader = Pick<ReturnType<typeof getDb>, "select">;
+type Reader = Pick<ReturnType<typeof getDb>, "select" | "selectDistinct">;
 
 export async function withSearchSlot<T>(run: (db: Reader) => Promise<T>, signal?: AbortSignal) {
   await acquire(signal);

@@ -22,6 +22,12 @@ function escapeLike(input: string): string {
   return "%" + input.replace(/[\\%_]/g, "\\$&") + "%";
 }
 
+// Keep the expression aligned with emails_delivery_page_idx.
+export function deliveryAddress() {
+  return sql<string>`coalesce(nullif(lower(trim(${emails.envelopeTo})), ''),
+    lower(trim(${emails.toAddresses}->>0)))`;
+}
+
 export function emailWhere(filters: EmailFilters) {
   const { accountId, group, unreadOnly, starredOnly, hasOtp, hasAttachments, q, recipient } =
     filters;
@@ -44,8 +50,7 @@ export function emailWhere(filters: EmailFilters) {
   if (recipient) {
     // Address selection is exact. Free-form search still includes header
     // recipients, but a Cc entry must not widen an envelope filter.
-    conditions.push(sql`coalesce(nullif(lower(trim(${emails.envelopeTo})), ''),
-      lower(trim(${emails.toAddresses}->>0))) = ${recipient.toLowerCase()}`);
+    conditions.push(sql`${deliveryAddress()} = ${recipient.toLowerCase()}`);
   }
   if (q) {
     const pattern = escapeLike(q);

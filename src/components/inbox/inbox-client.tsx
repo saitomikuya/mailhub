@@ -153,11 +153,19 @@ export function AdminInboxClient({
       ? { key: detailPath, value: { email: initialDetail } }
       : undefined,
   );
-  const recipientSuggestions = useResource<{ recipients: string[] }>(
+  const recipientUrl =
     isCfDomain && activeBox
       ? "/api/accounts/" + encodeURIComponent(activeBox.id) + "/recipients"
+      : null;
+  const recentRecipients = useResource<{ recipients: string[] }>(recipientUrl);
+  const addressPrefix = recipientQuery.trim().toLowerCase();
+  const matchingRecipients = useResource<{ recipients: string[] }>(
+    recipientUrl && addressPrefix.length >= 2 && !addressPrefix.includes("@")
+      ? recipientUrl + "?prefix=" + encodeURIComponent(addressPrefix)
       : null,
   );
+  const recipientOptions =
+    matchingRecipients.data?.recipients ?? recentRecipients.data?.recipients ?? [];
 
   const items = list.data?.emails || [];
   const total = list.data?.total || 0;
@@ -299,13 +307,13 @@ export function AdminInboxClient({
   activeScope.current = scopeKey;
   const stale = Boolean(
     !list.data ||
-    list.loading ||
-    list.switching ||
-    list.error ||
-    query !== search.trim() ||
-    recipient.trim() !== recipientQuery ||
-    (accountId && !activeBox) ||
-    accounts.switching,
+      list.loading ||
+      list.switching ||
+      list.error ||
+      query !== search.trim() ||
+      recipient.trim() !== recipientQuery ||
+      (accountId && !activeBox) ||
+      accounts.switching,
   );
   const locked = stale || bulkBusy;
   const batchLocked = locked || writing || list.refreshing;
@@ -724,7 +732,7 @@ export function AdminInboxClient({
                   }}
                   maxLength={254}
                   aria-label="按收件地址筛选"
-                  placeholder="输入完整投递地址"
+                  placeholder="输入地址开头，选择完整地址"
                   className="control h-8 min-h-0 bg-white pr-7 text-xs"
                 />
                 {recipient && (
@@ -741,14 +749,14 @@ export function AdminInboxClient({
                   </button>
                 )}
                 <datalist id="cf-recipient-list">
-                  {(recipientSuggestions.data?.recipients || []).map((addr) => (
+                  {recipientOptions.map((addr) => (
                     <option key={addr} value={addr} />
                   ))}
                 </datalist>
               </div>
-              {!!recipientSuggestions.data?.recipients?.length && (
+              {!!recentRecipients.data?.recipients?.length && (
                 <div className="flex flex-wrap items-center gap-1" data-sensitive="">
-                  {recipientSuggestions.data.recipients.slice(0, 6).map((addr) => {
+                  {recentRecipients.data.recipients.slice(0, 6).map((addr) => {
                     const active = recipient.trim().toLowerCase() === addr.toLowerCase();
                     return (
                       <button

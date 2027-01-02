@@ -600,6 +600,37 @@ async function run() {
   const domainPath = "/api/accounts/" + domain;
   const delivered = await get(domainPath + "/recipients");
   assert.deepEqual(delivered.recipients, ["two@mail.example.invalid", "one@mail.example.invalid"]);
+  await db.query(
+    `insert into emails(account_id,remote_id,envelope_to,to_addresses,received_at,is_deleted)
+    select $1,'skew:'||i,case when i=1 then '  ' when i=2 then 'zabc@mail.example.invalid'
+      when i=3 then 'z_%hidden@mail.example.invalid' else 'TWO@mail.example.invalid' end,
+      '["Z_%literal@mail.example.invalid"]'::jsonb,
+      now() + i*interval '1 second',i=3 from generate_series(1,265)i`,
+    [domain],
+  );
+  const recent = await get(domainPath + "/recipients");
+  assert.deepEqual(recent.recipients, [
+    "two@mail.example.invalid",
+    "zabc@mail.example.invalid",
+    "z_%literal@mail.example.invalid",
+    "one@mail.example.invalid",
+  ]);
+  const suggestions = await get(domainPath + "/recipients?prefix=" + encodeURIComponent(" Z_%"));
+  assert.deepEqual(suggestions.recipients, ["z_%literal@mail.example.invalid"]);
+  assert.deepEqual((await get(domainPath + "/recipients?prefix=on")).recipients, [
+    "one@mail.example.invalid",
+  ]);
+  const countsOnly = (await get("/api/accounts?links=count")).accounts.find((a) => a.id === domain);
+  assert.equal(countsOnly.shareCount, 1);
+  assert(!Object.hasOwn(countsOnly, "shareRuleNames"));
+  assert.equal(
+    (await get("/api/accounts")).accounts.find((a) => a.id === domain).shareRuleNames.length,
+    1,
+  );
+  await db.query("delete from emails where account_id=$1 and remote_id like 'skew:%'", [domain]);
+  console.log(
+    "✓ exact recent recipients, literal prefix, concentrated addresses and linked rule counts",
+  );
   const prior = await get(domainPath);
   assert.equal(prior.links.length, 1);
   assert(prior.links[0].last);

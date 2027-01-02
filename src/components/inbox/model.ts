@@ -18,6 +18,7 @@ export interface Mailbox {
   lastSyncAt: string | null;
   lastError: string | null;
   shareRuleNames?: string[];
+  shareCount?: number;
   retryAt?: string | null;
   authBlocked?: boolean;
   syncWarning?: string | null;
