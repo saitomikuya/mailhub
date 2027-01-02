@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { inboxViewId } from "@/lib/client";
+import { inboxViewId, redirectToLogin } from "@/lib/client";
 
 export function useMailEvents(onUpdate: (revalidate: boolean) => void) {
   const latest = useRef(onUpdate);
@@ -37,7 +37,7 @@ export function useMailEvents(onUpdate: (revalidate: boolean) => void) {
     es.addEventListener("revalidate", invalidate);
     es.addEventListener("session_ended", () => {
       es.close();
-      window.location.replace("/login");
+      redirectToLogin();
     });
     es.onerror = () => {
       setConnected(false);

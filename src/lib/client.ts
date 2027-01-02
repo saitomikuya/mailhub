@@ -15,6 +15,29 @@ export function messageOf(error: unknown) {
   return error instanceof Error ? error.message : "请求失败，请重试";
 }
 
+// An SSE session-ended event or an unrelated 401 may arrive before the
+// logout response clears the cookie. Complete that POST and navigate once.
+let logoutRequest: Promise<unknown> | undefined;
+let leaving = false;
+export function redirectToLogin() {
+  if (leaving) return;
+  leaving = true;
+  invalidateResources();
+  const go = () => window.location.replace("/login");
+  if (logoutRequest) void logoutRequest.then(go, go);
+  else go();
+}
+
+export async function logoutAdmin() {
+  logoutRequest ??= sendJson("/api/auth/logout");
+  try {
+    await logoutRequest;
+    redirectToLogin();
+  } finally {
+    logoutRequest = undefined;
+  }
+}
+
 export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   const ctrl = new AbortController();
@@ -35,10 +58,7 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
     clearTimeout(timer);
     init.signal?.removeEventListener("abort", cancel);
   }
-  if (response.status === 401 && window.location.pathname.startsWith("/admin")) {
-    invalidateResources();
-    window.location.replace("/login");
-  }
+  if (response.status === 401 && window.location.pathname.startsWith("/admin")) redirectToLogin();
   if (!response.ok || !data)
     throw new ApiError(data?.error || "请求失败，请稍后重试", response.status);
   if (init.method && init.method !== "GET" && !path.startsWith("/api/public/")) {

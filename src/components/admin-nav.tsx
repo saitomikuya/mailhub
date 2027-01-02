@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Inbox, Share2, Mail, Settings, LogOut, ChevronDown, KeyRound } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { messageOf, prefetchResource, sendJson } from "@/lib/client";
+import { logoutAdmin, messageOf, prefetchResource } from "@/lib/client";
 import { useToast } from "./toast";
 import { SyncCenter } from "./sync-center";
 import { Brand } from "./brand";
@@ -19,7 +19,7 @@ const items = [
 ];
 
 function prefetchRoute(href: string) {
-  if (href === "/admin/accounts") prefetchResource("/api/accounts");
+  if (href === "/admin/accounts") prefetchResource("/api/accounts?links=count");
   else if (href === "/admin/shares") {
     prefetchResource("/api/shares");
   } else if (href === "/admin/settings") prefetchResource("/api/settings");
@@ -42,8 +42,7 @@ export function AdminNav({ username }: { username: string }) {
   async function logout() {
     setBusy(true);
     try {
-      await sendJson("/api/auth/logout");
-      window.location.replace("/login");
+      await logoutAdmin();
     } catch (e) {
       toast.error(messageOf(e));
       setBusy(false);

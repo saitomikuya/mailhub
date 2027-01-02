@@ -199,7 +199,19 @@ export async function browserFlow({ origin, username, password, mail, token, lim
     await page.getByRole("dialog").getByText("仅这封邮件", { exact: true }).waitFor();
     await checkWidth(page);
     await page.keyboard.press("Escape");
-    await go(page, "/admin/accounts");
+    const accounts = page.getByRole("link", { name: "邮箱管理", exact: true });
+    const listReads = [];
+    const watchList = (r) => {
+      const url = new URL(r.url());
+      if (url.pathname === "/api/accounts" && !url.searchParams.has("inbox"))
+        listReads.push(url.search);
+    };
+    page.on("request", watchList);
+    await accounts.focus();
+    await accounts.click();
+    await page.locator('button[aria-label="更多邮箱操作"]').first().waitFor();
+    page.off("request", watchList);
+    assert.deepEqual(listReads, ["?links=count"]);
     await page.getByLabel("搜索邮箱", { exact: true }).fill("orders@");
     await page.waitForFunction(
       () => document.querySelectorAll('button[aria-label="更多邮箱操作"]').length === 1,
@@ -213,7 +225,23 @@ export async function browserFlow({ origin, username, password, mail, token, lim
     await btn(page, "测试连接").click();
     await page.getByText(/连接正常/).waitFor();
     await checkWidth(page);
-    await page.request.post("/api/auth/logout");
+    await go(page, "/admin");
+    // The live indicator is hidden on compact screens, but must be connected.
+    await page.getByText("实时接收", { exact: true }).first().waitFor({ state: "attached" });
+    let logoutPosts = 0;
+    let loginNavigations = 0;
+    page.on("request", (r) => {
+      const path = new URL(r.url()).pathname;
+      if (r.method() === "POST" && path === "/api/auth/logout") logoutPosts++;
+      if (r.isNavigationRequest() && path === "/login") loginNavigations++;
+    });
+    await page.locator(".profile-btn").click();
+    await page.getByText("退出登录", { exact: true }).click();
+    await page.locator("input[autocomplete=current-password]").waitFor();
+    assert.equal((await page.request.get("/api/accounts")).status(), 401);
+    assert.equal(logoutPosts, 1);
+    assert.equal(loginNavigations, 1);
+    console.log("✓ account navigation preloads counts, logout with active stream navigates once");
     const guest = await open();
     await guest.setViewportSize({ width: 320, height: 680 });
     await go(guest, "/s/" + token);
