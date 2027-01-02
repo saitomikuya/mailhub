@@ -89,6 +89,7 @@ export async function getRuleCandidates(
   includeHtml = false,
   ignoreWindow = false,
   now = new Date(),
+  scanLimit = SHARE_SCAN_LIMIT,
 ) {
   if (!rule.accountIds?.length) return [];
   const conditions: SQL[] = [
@@ -159,7 +160,7 @@ export async function getRuleCandidates(
     .from(emails)
     .where(and(...conditions))
     .orderBy(desc(emails.receivedAt), desc(emails.id))
-    .limit(SHARE_SCAN_LIMIT);
+    .limit(Math.min(SHARE_SCAN_LIMIT, scanLimit));
 }
 
 // Expired diagnostics can only follow in-window rows (identical descending
@@ -170,21 +171,41 @@ export async function evaluateCandidates(
   diagnostics = false,
 ) {
   const now = new Date();
-  const rows = await getRuleCandidates(rule, includeHtml, diagnostics, now);
-  let count = 0;
-  const candidates = [];
-  for (const email of rows) {
-    const result = evaluateEmailAgainstRule(email, rule, now, { ignoreTimeWindow: diagnostics });
-    const expired = !!(
-      rule.timeWindowMinutes &&
-      email.receivedAt.getTime() < now.getTime() - rule.timeWindowMinutes * 60_000
-    );
-    const limited = !expired && count >= (rule.maxItems ?? 10);
-    if (result.allowed && !expired && !limited) count++;
-    candidates.push({ email, result, expired, limited });
-    if (!diagnostics && count >= (rule.maxItems ?? 10)) break;
+  const maxItems = rule.maxItems ?? 10;
+  async function read(limit: number) {
+    const rows = await getRuleCandidates(rule, includeHtml, diagnostics, now, limit);
+    let count = 0;
+    const candidates = [];
+    for (const email of rows) {
+      const result = evaluateEmailAgainstRule(email, rule, now, { ignoreTimeWindow: diagnostics });
+      const expired = !!(
+        rule.timeWindowMinutes &&
+        email.receivedAt.getTime() < now.getTime() - rule.timeWindowMinutes * 60_000
+      );
+      const limited = !expired && count >= maxItems;
+      if (result.allowed && !expired && !limited) count++;
+      candidates.push({ email, result, expired, limited });
+      if (!diagnostics && count >= maxItems) break;
+    }
+    return { candidates, count };
   }
-  return { candidates, count };
+
+  // Most feeds fill from the newest few rows. Keep a small cushion for blocked
+  // messages. Selective filters and diagnostics need the full candidate window.
+  if (
+    !diagnostics &&
+    maxItems <= SHARE_SCAN_LIMIT / 2 &&
+    !rule.whitelistConfig?.bodyKeywords?.length &&
+    !rule.whitelistConfig?.subjectRegex &&
+    !rule.blacklistConfig?.regex
+  ) {
+    const limit = maxItems + 4;
+    const head = await read(limit);
+    if (head.count >= maxItems || head.candidates.length < limit) return head;
+  }
+  // Re-read from the top instead of merging two snapshots. A concurrent arrival
+  // or deletion cannot create gaps, duplicates or an extra visible item.
+  return read(SHARE_SCAN_LIMIT);
 }
 
 async function visibleRows(rule: ShareRule, includeHtml = false) {

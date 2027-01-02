@@ -522,6 +522,50 @@ async function run() {
     previewed.matched.map((m) => m.id),
     feed.emails.map((m) => m.id),
   );
+  // A restricted head must not hide later valid mail, or expand the 200-row
+  // candidate window. Lists, diagnostics and direct body access must agree.
+  const masked = {
+    ...restricted,
+    name: "Filtered head",
+    maxItems: 2,
+    allowRawBody: true,
+    whitelistConfig: { recipientScope: "envelope", recipientEmails: ["two@mail.example.invalid"] },
+    blacklistConfig: { keywords: ["excluded from feed"] },
+  };
+  await db.query(
+    "update emails set text_body='excluded from feed' where account_id=$1 and split_part(remote_id,':',2)::int<=24",
+    [domain],
+  );
+  const headPreview = await post("/api/shares/test", masked);
+  const maskedRule = (await post("/api/shares", masked, 201)).rule;
+  const maskedFeed = "/api/public/" + maskedRule.token;
+  const visible = (await call(maskedFeed + "?summary=1", { as: "visitor" })).emails;
+  assert.deepEqual(
+    visible.map((m) => m.subject),
+    ["receipt 25", "receipt 26"],
+  );
+  assert.deepEqual(
+    headPreview.matched.filter((m) => !m.expired && !m.limited).map((m) => m.id),
+    visible.map((m) => m.id),
+  );
+  assert.equal(headPreview.summary.blockedTotal, 24);
+  assert.equal(headPreview.summary.scanned, 200);
+  const readBody = (id, expect) => call(maskedFeed + "/emails/" + id, { as: "visitor", expect });
+  await readBody(visible[0].id, 200);
+  await readBody(headPreview.blockedByBlacklist[0].id, 404);
+  await readBody(headPreview.matched.find((m) => m.limited).id, 404);
+  await db.query(
+    "update emails set text_body='excluded from feed' where account_id=$1 and split_part(remote_id,':',2)::int<=200",
+    [domain],
+  );
+  assert.equal((await call(maskedFeed + "?summary=1", { as: "visitor" })).emails.length, 0);
+  const [outside] = await checkDb(
+    "select id from emails where account_id=$1 and remote_id='domain:201'",
+    [domain],
+  );
+  await readBody(outside.id, 404);
+  await remove("/api/shares/" + maskedRule.id);
+  console.log("✓ short public reads, blocked head, exact visible set and bounded fallback");
   await patch("/api/shares/" + narrow.id, { whitelistConfig: {} }, 400);
   const domainPath = "/api/accounts/" + domain;
   const delivered = await get(domainPath + "/recipients");
