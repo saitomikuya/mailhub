@@ -61,7 +61,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         }
       };
 
-      send("connected", { ok: true });
+      send("connected", { ok: true, version:rule.updatedAt, deadline:Number.isFinite(deadline)?deadline:null });
 
       const unsub = subscribeEvents("new_email", (payload) => {
         void (async () => {
@@ -106,30 +106,29 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         }
       });
 
-      const heartbeat = setInterval(() => {
-        if (deadline <= Date.now()) {
-          send("rule_changed", {});
-          cleanup();
-          try {
-            controller.close();
-          } catch {
-            /* already closed */
-          }
+      let expiry: ReturnType<typeof setTimeout>|undefined;
+      const expire=()=>{
+        if(!Number.isFinite(deadline)) return;
+        if(Date.now()<deadline) {
+          expiry=setTimeout(expire,Math.max(1,Math.min(2000000000,deadline-Date.now())));
           return;
         }
-        try {
-          controller.enqueue(encoder.encode(": ping\n\n"));
-        } catch {
-          cleanup();
-        }
-      }, 25_000);
+        send("rule_changed",{});
+        cleanup();
+        try { controller.close(); } catch { /* closed */ }
+      };
+      const heartbeat=setInterval(()=>{
+        try {controller.enqueue(encoder.encode(": ping\n\n"));} catch {cleanup();}
+      },25000);
 
       cleanup = () => {
         clearInterval(heartbeat);
+        clearTimeout(expiry);
         unsub();
         changed();
         removed();
       };
+      expire();
 
       request.signal.addEventListener("abort", () => {
         cleanup();

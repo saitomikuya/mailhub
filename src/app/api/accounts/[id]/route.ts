@@ -60,6 +60,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         .update(accounts)
         .set({
           ...parsed.data,
+          ...(parsed.data.syncIntervalSec ? {syncDueAt:null} : {}),
           updatedAt: new Date(),
         })
         .where(eq(accounts.id, id))

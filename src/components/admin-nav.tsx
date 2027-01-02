@@ -7,6 +7,7 @@ import { Inbox, Share2, Mail, Settings, LogOut, ChevronDown, KeyRound } from "lu
 import { cn } from "@/lib/utils";
 import { messageOf, prefetchResource, sendJson } from "@/lib/client";
 import { useToast } from "./toast";
+import { SyncCenter } from "./sync-center";
 import { Brand } from "./brand";
 import { Menu, Spinner } from "./ui";
 
@@ -83,6 +84,7 @@ export function AdminNav({ username }: { username: string }) {
       </nav>
       {navigating && <span className="nav-progress" aria-hidden />}
       <div className="flex items-center justify-end pr-3 md:pr-6">
+        <SyncCenter />
         <Menu
           label={username + " 管理员菜单"}
           className="profile-btn"

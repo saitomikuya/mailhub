@@ -37,6 +37,9 @@ export type AccountCredentials = GmailOAuthCredentials | OutlookOAuthCredentials
 
 export interface SyncResult {
   busy?: boolean;
+  hasMore?: boolean;
+  warning?: string;
+  retryAt?: Date;
   paused?: boolean;
   fetched: number;
   inserted: number;

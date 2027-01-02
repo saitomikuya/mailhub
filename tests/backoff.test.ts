@@ -75,7 +75,7 @@ describe("worker sync scheduling & error backoff", () => {
     ).toBe(true);
   });
 
-  it("backs off permanent auth/permission errors for 15 minutes", () => {
+  it("holds permanent auth/permission errors until reauthorization", () => {
     expect(isPermanentAuthError("Insufficient Permission")).toBe(true);
     expect(isPermanentAuthError("Gmail 权限不足（未授予邮件读取/管理权限）")).toBe(true);
     expect(isPermanentAuthError("invalid_grant")).toBe(true);
@@ -105,7 +105,7 @@ describe("worker sync scheduling & error backoff", () => {
         },
         baseNow,
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it("classifies transient network errors without confusing auth errors", () => {

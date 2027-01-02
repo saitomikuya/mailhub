@@ -3,6 +3,7 @@ import { oauth2 as userInfoApi } from "googleapis/build/src/apis/oauth2";
 import { getAppBaseUrl } from "@/lib/http";
 import { getRuntimeSettings } from "@/lib/settings";
 import { ingestRawEmail, storedRemoteIds } from "./ingest";
+import { beforeRequest, ProviderError, retryAfter } from "./provider-policy";
 import type { EmailFlagPatch, GmailOAuthCredentials, SyncResult } from "./types";
 
 const GMAIL_SCOPES = [
@@ -154,7 +155,28 @@ async function getAuthedGmail(creds: GmailOAuthCredentials) {
     access_token: creds.accessToken,
     expiry_date: creds.expiryDate,
   });
-  return { client, gmail: gmail({ version: "v1", auth: client, timeout: 20_000 }) };
+  return { client, gmail: gmail({ version: "v1", auth: client, timeout: 20_000, retry: false }) };
+}
+
+function gmailFailure(err:unknown):Error {
+  if (err instanceof ProviderError) return err;
+  const e=err as {code?:number; status?:number; response?:{status?:number; headers?:Headers & Record<string,string>}};
+  const headers=e?.response?.headers;
+  const message=formatGmailError(err);
+  return new ProviderError(message, e?.response?.status ?? e?.code ?? e?.status,
+    retryAfter(headers?.get?.("retry-after") ?? headers?.["retry-after"]), message.includes("请求过于频繁"));
+}
+
+interface GmailCursor {
+  base: string;
+  page?: string;
+  recovery?: string;
+  pending?: string[];
+  afterPage?: string;
+}
+function resume(cursor: string|null): GmailCursor {
+  if (cursor?.startsWith("{")) return JSON.parse(cursor) as GmailCursor;
+  return {base:cursor || ""};
 }
 
 export async function syncGmailAccount(
@@ -162,66 +184,89 @@ export async function syncGmailAccount(
   creds: GmailOAuthCredentials,
   cursor: string | null,
   isCatchAll: boolean,
+  lastSuccess?: Date | null,
 ): Promise<SyncResult> {
   const { client, gmail } = await getAuthedGmail(creds);
   let fetched = 0;
   let inserted = 0;
   let nextCursor = cursor;
 
-  const messageIds = new Set<string>();
-
+  const state = resume(cursor);
+  const messageIds = new Set<string>(state.pending);
+  let warning: string | undefined;
   try {
-    if (cursor) {
+    if (!state.pending && state.base && !state.recovery) {
       try {
-        let pageToken: string | undefined;
-        do {
+        // Bound the round. A single history entry can itself contain many messages.
+        for (let pages=0;pages<5;pages++) {
+          await beforeRequest("gmail",2);
           const res = await gmail.users.history.list({
-            userId: "me",
-            startHistoryId: cursor,
-            historyTypes: ["messageAdded"],
-            pageToken,
+            userId:"me",startHistoryId:state.base, historyTypes:["messageAdded"],
+            pageToken:state.page,maxResults:50,
           });
-          if (res.data.historyId) {
-            nextCursor = res.data.historyId;
+          for (const h of res.data.history ?? [])
+            for (const added of h.messagesAdded ?? []) if (added.message?.id) messageIds.add(added.message.id);
+          state.page = res.data.nextPageToken || undefined;
+          if (!state.page) {
+            if (!res.data.historyId) throw new Error("Gmail 未返回同步进度，将稍后重试");
+            nextCursor=res.data.historyId;
+            break;
           }
-          for (const h of res.data.history ?? []) {
-            for (const added of h.messagesAdded ?? []) {
-              if (added.message?.id) messageIds.add(added.message.id);
-            }
-          }
-          pageToken = res.data.nextPageToken ?? undefined;
-        } while (pageToken);
+          nextCursor=JSON.stringify(state);
+          if (messageIds.size>=50) break;
+        }
       } catch (err: unknown) {
-        const code =
-          (err as { code?: number; status?: number })?.code ?? (err as { status?: number })?.status;
-        if (code === 404) {
-          nextCursor = null;
-        } else {
-          throw err;
+        const code=(err as {code?:number;status?:number})?.code ?? (err as {status?:number})?.status;
+        if (code!==404 && !(code===400 && state.page)) throw err;
+        state.page=undefined;
+        state.base="";
+        messageIds.clear();
+      }
+    }
+    if (!state.pending && (!state.base || state.recovery)) {
+      const initial=!cursor;
+      if (!state.base) {
+        await beforeRequest("gmail",1);
+        const profile=await gmail.users.getProfile({userId:"me"});
+        if (!profile.data.historyId) throw new Error("Gmail 未返回同步进度，将稍后重试");
+        state.base=profile.data.historyId;
+        if (!initial) {
+          const since=(lastSuccess?.getTime() ?? Date.now()-30*86400000) - 3600_000;
+          state.recovery="after:"+Math.max(0,Math.floor(since/1000));
+          if (!lastSuccess) warning="Gmail 进度已失效，上次成功时间未知。已从最近 30 天开始补收。";
         }
       }
-    }
-
-    if (!cursor || nextCursor === null) {
-      const profile = await gmail.users.getProfile({ userId: "me" });
-      const listRes = await gmail.users.messages.list({
-        userId: "me",
-        maxResults: 50,
-        q: "in:inbox OR in:anywhere",
-      });
-      for (const m of listRes.data.messages ?? []) {
-        if (m.id) messageIds.add(m.id);
+      await beforeRequest("gmail",5);
+      let listRes;
+      try {
+        listRes=await gmail.users.messages.list({userId:"me",maxResults:50,
+          q:state.recovery ? "in:anywhere "+state.recovery : "in:anywhere",pageToken:state.page});
+      } catch(err) {
+        if (!state.page || (err as {code?:number})?.code!==400) throw err;
+        // Restart an expired listing at the original overlap boundary.
+        state.page=undefined;
+        return {fetched,inserted,nextCursor:JSON.stringify(state),hasMore:true};
       }
-      nextCursor = profile.data.historyId ?? cursor;
+      for (const m of listRes.data.messages ?? []) if (m.id) messageIds.add(m.id);
+      state.page=listRes.data.nextPageToken || undefined;
+      nextCursor=state.page && !initial ? JSON.stringify(state) : state.base;
     }
   } catch (err) {
-    throw new Error(formatGmailError(err));
+    throw gmailFailure(err);
   }
 
+  if (state.pending) nextCursor=state.afterPage!;
+  const ids=[...messageIds];
+  if (ids.length>50) {
+    nextCursor=JSON.stringify({base:state.base, pending:ids.slice(50),afterPage:nextCursor});
+    messageIds.clear();
+    for(const id of ids.slice(0,50)) messageIds.add(id);
+  }
   const stored = await storedRemoteIds(accountId, [...messageIds], isCatchAll);
   for (const msgId of messageIds) {
     if (stored.has(msgId)) continue;
     try {
+      await beforeRequest("gmail",60);
       const msg = await gmail.users.messages.get({
         userId: "me",
         id: msgId,
@@ -244,7 +289,7 @@ export async function syncGmailAccount(
       const code = (err as { code?: number })?.code ?? (err as { status?: number })?.status;
       if (code === 404) continue;
       // Do not advance history past a transient download or storage failure.
-      throw new Error(formatGmailError(err));
+      throw gmailFailure(err);
     }
   }
 
@@ -255,12 +300,12 @@ export async function syncGmailAccount(
     expiryDate: refreshed.expiry_date ?? creds.expiryDate,
   };
 
-  return { fetched, inserted, nextCursor, updatedCredentials };
+  return { fetched, inserted, nextCursor, updatedCredentials, hasMore: nextCursor?.startsWith("{") };
 }
 
 export async function updateGmailFlags(
   creds: GmailOAuthCredentials,
-  remoteId: string,
+  remoteId: string | string[],
   patch: EmailFlagPatch,
 ): Promise<GmailOAuthCredentials> {
   try {
@@ -271,6 +316,8 @@ export async function updateGmailFlags(
       expiryDate: client.credentials.expiry_date ?? creds.expiryDate,
     });
     if (patch.isDeleted) {
+      if (Array.isArray(remoteId)) throw new Error("请逐封移入回收站");
+      await beforeRequest("gmail",5);
       await gmail.users.messages.trash({ userId: "me", id: remoteId });
       return next();
     }
@@ -285,6 +332,12 @@ export async function updateGmailFlags(
       else removeLabelIds.push("STARRED");
     }
     if (addLabelIds.length > 0 || removeLabelIds.length > 0) {
+      if (Array.isArray(remoteId)) {
+        await beforeRequest("gmail",50);
+        await gmail.users.messages.batchModify({userId:"me",requestBody:{ids:remoteId,addLabelIds,removeLabelIds}});
+        return next();
+      }
+      await beforeRequest("gmail",5);
       await gmail.users.messages.modify({
         userId: "me",
         id: remoteId,
@@ -293,6 +346,6 @@ export async function updateGmailFlags(
     }
     return next();
   } catch (err) {
-    throw new Error(formatGmailError(err));
+    throw gmailFailure(err);
   }
 }

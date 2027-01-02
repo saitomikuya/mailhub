@@ -208,7 +208,7 @@ export function PublicShareClient({
   initialFailure?: Failure;
   initialBody?: InitialPublicBody;
 }) {
-  const { api, data, unlock, failure, notice, refresh, refreshing, cooldown, load, connected } =
+  const { api, data, unlock, failure, notice, refresh, refreshing, cooldown, load, connected, offline, checked, waiting } =
     useShare(token, { data: initialData, failure: initialFailure });
   const { rule, emails } = data || {};
   useEffect(() => {
@@ -258,7 +258,7 @@ export function PublicShareClient({
               <span
                 className={cn("size-1.5 rounded-full", connected ? "bg-emerald-600" : "bg-amber-600")}
               />
-              {connected ? "实时更新" : "定时更新"}
+              {offline ? "连接中断，正在恢复" : connected ? "实时更新" : "连接中"}
             </span>
           )}
         </header>
@@ -277,6 +277,7 @@ export function PublicShareClient({
                 {!rule.single && (
                   <span>
                     {windowLabel(rule.timeWindowMinutes)} · {emails.length} 封
+                    {checked && <span suppressHydrationWarning> · 上次更新 {new Date(checked).toLocaleTimeString("zh-CN")}</span>}
                   </span>
                 )}
                 {rule.expiresAt && (
@@ -288,7 +289,7 @@ export function PublicShareClient({
               </div>
             )}
           </div>
-          {!rule.single && <Refresh refreshing={refreshing} cooldown={cooldown} refresh={refresh} />}
+          {!rule.single && <Refresh refreshing={refreshing || waiting} cooldown={cooldown} refresh={refresh} />}
         </div>
         <Feedback error={failure?.message} retry={() => void load(true)} className="mb-4" />
         {notice && (
@@ -303,8 +304,8 @@ export function PublicShareClient({
                 rule.single
                   ? "这封邮件已不可用"
                   : otp
-                    ? "正在实时等待验证码"
-                    : "正在实时等待新邮件"
+                    ? "暂未收到验证码"
+                    : "暂无新邮件"
               }
               icon={
                 rule.single ? undefined : (
@@ -317,7 +318,7 @@ export function PublicShareClient({
             >
               {!rule.single && (
                 <p className="hint max-w-sm leading-6">
-                  收到符合条件的邮件后会自动显示在页面上，无需反复刷新。
+                  {offline ? "网络恢复后会重新检查。" : "收到后会自动显示。"}
                 </p>
               )}
             </Empty>

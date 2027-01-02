@@ -5,6 +5,7 @@ import { once } from "node:events";
 export async function imapFixture() {
   const connections = new Set();
   const changes = [];
+  const logins=[];
   const raw = [
     "From: Sample <team@example.invalid>",
     "To: fixtures@example.invalid",
@@ -39,6 +40,7 @@ export async function imapFixture() {
         const op = command.toUpperCase();
         if (op === "CAPABILITY") line("* CAPABILITY " + capability);
         else if (op === "LOGIN") {
+          logins.push(Date.now());
           if (cmd.includes("rejected-credential")) {
             line(tag + " NO [AUTHENTICATIONFAILED] invalid credential");
             continue;
@@ -75,7 +77,7 @@ export async function imapFixture() {
   await once(server, "listening");
   return {
     port: server.address().port,
-    changes,
+    changes,logins,
     close() {
       for (const socket of connections) socket.destroy();
       server.close();

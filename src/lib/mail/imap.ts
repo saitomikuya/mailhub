@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { ImapFlow } from "imapflow";
 import { auth as googleAuth } from "googleapis/build/src/apis/gmail";
 import { getRuntimeSettings } from "@/lib/settings";
-import { isTransientNetworkError } from "./backoff";
+import { beforeRequest, persistToken, withProvider, fingerprint } from "./provider-policy";
 import { ingestRawEmail } from "./ingest";
 import { refreshOutlookToken } from "./outlook";
 import type { EmailFlagPatch, ImapCredentials, SyncResult } from "./types";
@@ -27,6 +27,7 @@ async function resolveImapAuth(creds: ImapCredentials): Promise<{
       creds.clientSecret || s.googleClientSecret,
     );
     client.setCredentials({ refresh_token: creds.refreshToken });
+    await beforeRequest("oauth");
     const { token } = await client.getAccessToken();
     if (!token) throw new Error("Gmail XOAUTH2 access token 获取失败");
     return { auth: { user: creds.username, accessToken: token } };
@@ -40,6 +41,8 @@ async function resolveImapAuth(creds: ImapCredentials): Promise<{
     tenantId: creds.tenantId,
   });
 
+  if (creds.refreshToken !== refreshed.refreshToken)
+    await persistToken({...creds, refreshToken: refreshed.refreshToken});
   return {
     auth: { user: creds.username, accessToken: refreshed.accessToken },
     updatedCreds: {
@@ -70,7 +73,10 @@ function createImapClient(
   return client;
 }
 
-export async function testImapConnection(creds: ImapCredentials): Promise<{
+export function testImapConnection(creds: ImapCredentials) {
+  return withProvider({account: fingerprint(creds.username)},()=>testConnection(creds));
+}
+async function testConnection(creds: ImapCredentials): Promise<{
   ok: boolean;
   messageCount?: number;
   updatedCreds?: ImapCredentials;
@@ -80,6 +86,7 @@ export async function testImapConnection(creds: ImapCredentials): Promise<{
   try {
     const { auth, updatedCreds } = await resolveImapAuth(creds);
     client = createImapClient(creds, auth);
+    await beforeRequest("imap",1,creds.host);
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
     let messageCount = 0;
@@ -103,6 +110,8 @@ export async function testImapConnection(creds: ImapCredentials): Promise<{
 interface ImapCursor {
   uidValidity: string;
   lastUid: number;
+  through?: number;
+  pending?: number[];
 }
 
 function parseCursor(cursor: string | null): ImapCursor | null {
@@ -110,7 +119,7 @@ function parseCursor(cursor: string | null): ImapCursor | null {
   try {
     const parsed = JSON.parse(cursor) as Partial<ImapCursor>;
     if (typeof parsed.lastUid === "number" && parsed.uidValidity) {
-      return { uidValidity: String(parsed.uidValidity), lastUid: parsed.lastUid };
+      return { uidValidity: String(parsed.uidValidity), lastUid: parsed.lastUid, through: parsed.through, pending: parsed.pending };
     }
   } catch {
     // ignore
@@ -138,25 +147,20 @@ export async function syncImapAccount(
   creds: ImapCredentials,
   cursor: string | null,
   isCatchAll: boolean,
+  lastSuccess?: Date | null,
 ): Promise<SyncResult> {
   const { auth, updatedCreds } = await resolveImapAuth(creds);
-  let client = createImapClient(creds, auth);
+  const client = createImapClient(creds, auth);
 
   let fetched = 0;
   let inserted = 0;
   let nextCursor = cursor;
+  let hasMore = false;
+  let warning: string | undefined;
 
   try {
-    try {
-      await client.connect();
-    } catch (connectErr) {
-      const msg = connectErr instanceof Error ? connectErr.message : String(connectErr);
-      if (!isTransientNetworkError(msg)) throw connectErr;
-      client.close();
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      client = createImapClient(creds, auth);
-      await client.connect();
-    }
+    await beforeRequest("imap",1,creds.host);
+    await client.connect();
     const lock = await client.getMailboxLock("INBOX");
     try {
       const mailbox = client.mailbox;
@@ -167,6 +171,20 @@ export async function syncImapAccount(
       const validCursor = parsedCursor && parsedCursor.uidValidity === uidValidity ? parsedCursor : null;
 
       let highestUid = validCursor?.lastUid ?? 0;
+      if (cursor && !validCursor) warning="收件箱标识已变化，已按首次接入读取最近 50 封。请核对较早的邮件。";
+      let pending: number[] = [];
+      const loadUids = async (ids:number[]) => {
+        if (!ids.length) return;
+        const missing = new Set(ids);
+        for await (const msg of client.fetch(ids.join(","), {uid:true,flags:true,internalDate:true,source:true},{uid:true})) {
+          if (!missing.delete(msg.uid)) continue;
+          await ingestFetched(msg);
+        }
+        if (missing.size) {
+          const remaining=await client.search({uid:[...missing].join(",")},{uid:true});
+          if (!remaining || remaining.length) throw new Error("IMAP 未完整返回所选邮件，将从上次进度重试");
+        }
+      };
 
       const ingestFetched = async (msg: {
         uid: number;
@@ -192,7 +210,13 @@ export async function syncImapAccount(
         if (ingested.inserted) inserted += 1;
       };
 
-      if (
+      if (validCursor?.pending?.length && validCursor.through) {
+        highestUid=validCursor.through;
+        pending=validCursor.pending.slice(INITIAL_FETCH_LIMIT);
+        await loadUids(validCursor.pending.slice(0, INITIAL_FETCH_LIMIT));
+        // Include mail arriving during a multi-page recovery on the next pass.
+        hasMore = !!(mailbox && mailbox.uidNext > highestUid + 1);
+      } else if (
         totalExists > 0 &&
         !(validCursor && mailbox && mailbox.uidNext && mailbox.uidNext <= validCursor.lastUid + 1)
       ) {
@@ -224,15 +248,7 @@ export async function syncImapAccount(
             return b.uid - a.uid;
           });
           const selectedUids = candidates.slice(0, INITIAL_FETCH_LIMIT).map((c) => c.uid);
-          if (selectedUids.length > 0) {
-            for await (const msg of client.fetch(
-              selectedUids.join(","),
-              { uid: true, flags: true, internalDate: true, source: true },
-              { uid: true },
-            )) {
-              await ingestFetched(msg);
-            }
-          }
+          await loadUids(selectedUids);
         } else {
           const estimatedGap =
             mailbox && mailbox.uidNext
@@ -265,11 +281,11 @@ export async function syncImapAccount(
             if (candidates.length <= BACKFILL_GUARD_THRESHOLD) {
               selectedUids = candidates.map((c) => c.uid);
             } else {
-              const cutoff = Date.now() - BACKFILL_RECENT_WINDOW_MS;
-              const hasAnyDate = candidates.some((c) => c.dateMs !== null);
-              const pool = hasAnyDate
-                ? candidates.filter((c) => c.dateMs !== null && c.dateMs >= cutoff)
-                : candidates;
+              const cutoff = Math.min(Date.now() - BACKFILL_RECENT_WINDOW_MS,
+                lastSuccess ? lastSuccess.getTime()-3600_000 : Infinity);
+              const pool = candidates.filter(c=>c.dateMs===null || c.dateMs>=cutoff);
+              if (pool.length < candidates.length)
+                warning="已跳过服务商批量回填的较早邮件，请在原邮箱核对历史记录。";
               pool.sort((a, b) => {
                 const ad = a.dateMs ?? -Infinity;
                 const bd = b.dateMs ?? -Infinity;
@@ -277,23 +293,16 @@ export async function syncImapAccount(
                 return b.uid - a.uid;
               });
               selectedUids = pool.slice(0, INITIAL_FETCH_LIMIT).map((c) => c.uid);
+              pending=pool.slice(INITIAL_FETCH_LIMIT).map(c=>c.uid);
             }
-
-            if (selectedUids.length > 0) {
-              for await (const msg of client.fetch(
-                selectedUids.join(","),
-                { uid: true, flags: true, internalDate: true, source: true },
-                { uid: true },
-              )) {
-                if (msg.uid <= validCursor.lastUid) continue;
-                await ingestFetched(msg);
-              }
-            }
+            await loadUids(selectedUids);
           }
         }
       }
 
-      nextCursor = JSON.stringify({ uidValidity, lastUid: highestUid });
+      hasMore ||= pending.length>0;
+      nextCursor = JSON.stringify(pending.length ? {uidValidity,lastUid:validCursor!.lastUid,through:highestUid,pending}
+        : { uidValidity, lastUid: highestUid });
     } finally {
       lock.release();
     }
@@ -307,21 +316,27 @@ export async function syncImapAccount(
     inserted,
     nextCursor,
     updatedCredentials: updatedCreds ?? creds,
+    hasMore, warning,
   };
 }
 
 export async function updateImapFlags(
   creds: ImapCredentials,
-  remoteId: string,
+  remoteId: string | string[],
   patch: EmailFlagPatch,
 ): Promise<ImapCredentials | undefined> {
-  const parts = remoteId.split(":");
-  const uid = Number(parts.length === 2 ? parts[1] : parts[0]);
-  if (!Number.isSafeInteger(uid) || uid <= 0) throw new Error("无效的 IMAP 邮件标识");
+  const ids=Array.isArray(remoteId)?remoteId:[remoteId];
+  const parts=ids[0]?.split(":")??[];
+  const numbers=ids.map(id=>id.split(":"));
+  if (!ids.length || numbers.some(p=>p.length!==2 || p[0]!==parts[0] || !/^\d+$/.test(p[1]) || !Number.isSafeInteger(Number(p[1])) || Number(p[1])<=0))
+    throw new Error("无效的 IMAP 邮件标识");
+  if (ids.length>1 && patch.isDeleted) throw new Error("请逐封移入回收站");
+  const uid=numbers.map(p=>p[1]).join(",");
 
   const { auth, updatedCreds } = await resolveImapAuth(creds);
   const client = createImapClient(creds, auth);
   try {
+    await beforeRequest("imap",1,creds.host);
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
     try {
@@ -360,175 +375,87 @@ export async function updateImapFlags(
 }
 
 interface IdleEntry {
-  client: ImapFlow | null;
+  client?: ImapFlow;
   stopped: boolean;
-  backoffMs: number;
   credHash: string;
-  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  timer?: ReturnType<typeof setTimeout>;
 }
-
-function hashCredentials(creds: ImapCredentials): string {
+type IdleTarget={id:string;credentials:ImapCredentials};
+function hashCredentials(creds:ImapCredentials) {
   return crypto.createHash("sha256").update(JSON.stringify(creds)).digest("hex");
 }
 
 export class ImapIdleManager {
-  private entries = new Map<string, IdleEntry>();
-
+  private entries=new Map<string, IdleEntry>();
   constructor(
-    private readonly onNewMessage: (accountId: string) => void,
-    private readonly onCredentialsUpdated?: (
-      accountId: string,
-      updated: ImapCredentials,
-      previous: ImapCredentials,
-    ) => Promise<void> | void,
+    private readonly onNewMessage:(accountId:string)=>void,
+    // Only the login occupies a provider slot. The persistent connection has
+    // its own per-host and global limit and must not starve regular polling.
+    private readonly admit:(account:IdleTarget,connect:()=>Promise<void>)=>Promise<void>,
   ) {}
-
-  reconcile(activeImapAccounts: Array<{ id: string; credentials: ImapCredentials }>): void {
-    const desiredMap = new Map(activeImapAccounts.map((a) => [a.id, a]));
-
-    for (const [id, entry] of this.entries.entries()) {
-      const desired = desiredMap.get(id);
-      if (!desired) {
-        this.stopEntry(id, entry);
-        this.entries.delete(id);
-        continue;
-      }
-      const nextHash = hashCredentials(desired.credentials);
-      if (entry.credHash !== nextHash) {
-        this.stopEntry(id, entry);
-        this.entries.delete(id);
-      }
+  get connected() { return [...this.entries.values()].filter(e=>e.client?.usable).length; }
+  reconcile(rows:IdleTarget[],limit=16,perHost=4) {
+    const hosts=new Map<string,number>();
+    const desired=new Map<string,IdleTarget>();
+    for (const row of rows) {
+      if(desired.size>=limit) break;
+      const key=row.credentials.host.toLowerCase();
+      const n=hosts.get(key)??0;
+      if(n>=perHost) continue;
+      hosts.set(key,n+1);
+      desired.set(row.id,row);
     }
-
-    for (const acc of activeImapAccounts) {
-      if (!this.entries.has(acc.id)) {
-        const entry: IdleEntry = {
-          client: null,
-          stopped: false,
-          backoffMs: 5_000,
-          credHash: hashCredentials(acc.credentials),
-          reconnectTimer: null,
-        };
-        this.entries.set(acc.id, entry);
-        void this.startIdleLoop(acc.id, acc.credentials, entry);
-      }
+    for(const [id,entry] of this.entries){
+      const target=desired.get(id);
+      if(!target || entry.credHash!==hashCredentials(target.credentials)) this.stop(id,entry);
+    }
+    let offset=0;
+    for (const row of desired.values()) {
+      if (this.entries.has(row.id)) continue;
+      const entry:IdleEntry={stopped:false,credHash:hashCredentials(row.credentials)};
+      this.entries.set(row.id,entry);
+      entry.timer=setTimeout(()=>void this.start(row,entry),1000*(++offset)+Math.random()*1000);
+      entry.timer.unref();
     }
   }
-
-  private async startIdleLoop(
-    accountId: string,
-    creds: ImapCredentials,
-    entry: IdleEntry,
-  ): Promise<void> {
-    if (entry.stopped) return;
-    let currentCreds = creds;
+  private async start(row:IdleTarget,entry:IdleEntry) {
+    if(entry.stopped) return;
+    const {id,credentials}=row;
+    let release:(()=>void)|undefined;
     try {
-      const { auth, updatedCreds } = await resolveImapAuth(currentCreds);
-      if (entry.stopped) return;
-      if (updatedCreds && updatedCreds.refreshToken !== currentCreds.refreshToken) {
-        currentCreds = updatedCreds;
-        entry.credHash = hashCredentials(updatedCreds);
-        if (this.onCredentialsUpdated) {
-          await Promise.resolve(this.onCredentialsUpdated(accountId, updatedCreds, creds)).catch(
-            (err) => {
-              console.error(
-                `[imap-idle] failed persisting updated credentials for ${accountId}:`,
-                err instanceof Error ? err.message : err,
-              );
-            },
-          );
-        }
-      }
-      if (entry.stopped) return;
-      const client = createImapClient(currentCreds, auth);
-      entry.client = client;
-
-      client.on("exists", () => {
-        this.onNewMessage(accountId);
-      });
-      client.on("error", (err) => {
-        console.error(`[imap-idle] error on ${accountId}:`, err.message);
-      });
-      client.on("close", () => {
-        if (!entry.stopped) {
-          this.scheduleReconnect(accountId, currentCreds, entry);
-        }
-      });
-
-      await client.connect();
-      entry.backoffMs = 5_000;
-      const lock = await client.getMailboxLock("INBOX");
-      try {
-        while (!entry.stopped && client.usable) {
-          if (!(await client.idle())) break;
-        }
-      } finally {
-        lock.release();
-        if (!entry.stopped) client.close();
-      }
-    } catch (err) {
-      entry.client?.close();
-      console.error(
-        `[imap-idle] connection failed for ${accountId}:`,
-        err instanceof Error ? err.message : err,
-      );
-      if (!entry.stopped) {
-        this.scheduleReconnect(accountId, currentCreds, entry);
-      }
-    }
-  }
-
-  private scheduleReconnect(accountId: string, creds: ImapCredentials, entry: IdleEntry): void {
-    if (entry.stopped || entry.reconnectTimer) return;
-    const delay = entry.backoffMs;
-    entry.backoffMs = Math.min(entry.backoffMs * 2, 5 * 60_000);
-    entry.reconnectTimer = setTimeout(() => {
-      entry.reconnectTimer = null;
-      void this.startIdleLoop(accountId, creds, entry);
-    }, delay);
-    entry.reconnectTimer.unref?.();
-  }
-
-  private stopEntry(_id: string, entry: IdleEntry): void {
-    entry.stopped = true;
-    if (entry.reconnectTimer) {
-      clearTimeout(entry.reconnectTimer);
-      entry.reconnectTimer = null;
-    }
-    if (entry.client) {
-      const client = entry.client;
-      entry.client = null;
-      let closed = false;
-      const fallbackClose = setTimeout(() => {
-        if (!closed) {
-          try {
-            client.close();
-          } catch {
-            // ignore
-          }
-        }
-      }, 3_000);
-      fallbackClose.unref?.();
-      void client
-        .logout()
-        .catch(() => {
-          try {
-            client.close();
-          } catch {
-            // ignore
-          }
-        })
-        .finally(() => {
-          closed = true;
-          clearTimeout(fallbackClose);
+      await this.admit(row,async()=>{
+        if (entry.stopped) return;
+        const {auth,updatedCreds}=await resolveImapAuth(credentials);
+        if (updatedCreds) entry.credHash=hashCredentials(updatedCreds);
+        await beforeRequest("imap",1,credentials.host);
+        if (entry.stopped) return;
+        const client=createImapClient(credentials,auth);
+        entry.client=client;
+        await client.connect();
+        if (entry.stopped || !client.capabilities.has("IDLE")) return;
+        const lock=await client.getMailboxLock("INBOX");
+        release=()=>lock.release();
+        client.on("exists",evt=>{
+          if(!entry.stopped && evt.count>evt.prevCount) this.onNewMessage(id);
         });
+      });
+      const client=entry.client;
+      if(!client || !release) return;
+      while(!entry.stopped && client.usable) if(!(await client.idle())) break;
+    } catch {
+      // Login failures are persisted by admit(). Connection loss is reconciled
+      // after the next cooldown check, never by an unbounded reconnect loop.
+    } finally {
+      release?.();
+      this.stop(id,entry);
     }
   }
-
-  stopAll(): void {
-    for (const [id, entry] of this.entries.entries()) {
-      this.stopEntry(id, entry);
-    }
-    this.entries.clear();
+  private stop(id:string,entry:IdleEntry) {
+    entry.stopped=true;
+    clearTimeout(entry.timer);
+    entry.client?.close();
+    if (this.entries.get(id)===entry) this.entries.delete(id);
   }
+  stopAll() { for(const [id,e] of this.entries) this.stop(id,e); }
 }
+

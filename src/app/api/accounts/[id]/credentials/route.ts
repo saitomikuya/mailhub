@@ -58,7 +58,7 @@ export async function POST(request: Request, context: Context) {
         .set({
           credentialsEnc: encryptJson(test.updatedCreds ?? creds),
           status: status === "paused" ? "paused" : "active",
-          lastError: null,
+          lastError: null, authBlocked:false,syncFailures:0, retryAt:null,syncDueAt:new Date(),
           updatedAt: new Date(),
         })
         .where(

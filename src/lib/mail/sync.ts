@@ -1,139 +1,101 @@
-import { and, eq, ne, notInArray } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { getDb, withAccountLock } from "@/db";
 import { accounts } from "@/db/schema";
 import { decryptJson, encryptJson } from "@/lib/crypto";
-import { isTransientNetworkError } from "./backoff";
+import { isPermanentAuthError, isTransientNetworkError } from "./backoff";
+import { failurePolicy, recordUsage, withProvider } from "./provider-policy";
 import { syncGmailAccount } from "./gmail";
 import { syncImapAccount } from "./imap";
 import { syncOutlookAccount } from "./outlook";
-import { PASSIVE_PROVIDERS } from "./providers";
-import type {
-  AccountCredentials,
-  GmailOAuthCredentials,
-  ImapCredentials,
-  OutlookOAuthCredentials,
-  SyncResult,
-} from "./types";
-
-const inflightSyncs = new Map<string, Promise<SyncResult>>();
+import type { AccountCredentials, SyncResult } from "./types";
 
 export function decodeCredentials(enc: string | null): AccountCredentials | null {
   if (!enc) return null;
   return decryptJson<AccountCredentials>(enc);
 }
 
-export async function syncAccount(accountId: string): Promise<SyncResult> {
-  const existing = inflightSyncs.get(accountId);
-  if (existing) return existing;
+// A rotated refresh token must survive a later MIME, storage or quota failure.
+// Compare ciphertext so a slow call can never clobber a newer authorization.
+export function credentialGuard(id:string, initial:string|null) {
+  let current=initial;
+  const unchanged=()=>and(eq(accounts.id,id),ne(accounts.status,"paused"),
+    current ? eq(accounts.credentialsEnc,current) : sql`${accounts.credentialsEnc} is null`);
+  const onRefresh=async (credentials:AccountCredentials)=>{
+    const next=encryptJson(credentials);
+    const result=await getDb().update(accounts).set({credentialsEnc:next}).where(unchanged()).returning({id:accounts.id});
+    if(!result.length) throw new Error("邮箱已暂停或授权已更新");
+    current=next;
+  };
+  return {unchanged,onRefresh,context:{account:id,onRefresh},credentials:()=>current};
+}
 
-  const task = resolveSync(accountId).finally(() => {
-    inflightSyncs.delete(accountId);
-  });
-  inflightSyncs.set(accountId, task);
+export async function providerFailure(id:string, credentials:string|null, err:unknown, source:"sync"|"idle"|"flag") {
+  const db=getDb();
+  const [box]=await db.select({status:accounts.status, failures:accounts.syncFailures,
+    lastError:accounts.lastError, provider:accounts.provider}).from(accounts).where(eq(accounts.id,id));
+  const policy=failurePolicy(err,box?.failures??0);
+  if (!box) return policy;
+  const network=isTransientNetworkError(policy.message);
+  // A message-specific write error must not disable incoming mail.
+  if (source==="flag" && !policy.blocked && !policy.throttled && !network &&
+    !(err instanceof Error && "retryAt" in err && err.retryAt)) return policy;
+  const keep=policy.deferred || (!policy.blocked && box.status==="active" && !box.lastError && network);
+  await db.update(accounts).set({
+    ...(keep ? {} : {status:"error" as const}),
+    ...(policy.deferred ? {} : {lastError:policy.message,updatedAt:new Date(),
+      syncFailures:sql`${accounts.syncFailures}+1`}),
+    ...(policy.blocked?{authBlocked:true}:{}),
+    retryAt:policy.retryAt ? sql`greatest(${accounts.retryAt},${policy.retryAt.toISOString()}::timestamptz)`:null,
+  }).where(credentialGuard(id,credentials).unchanged());
+  await recordUsage(box.provider,{throttled:policy.throttled?1:0,retries:policy.blocked?0:1});
+  return policy;
+}
+
+const inflight=new Map<string,Promise<SyncResult>>();
+export async function syncAccount(id:string):Promise<SyncResult> {
+  const existing=inflight.get(id);
+  if (existing) return existing;
+  const task=withAccountLock(id,()=>perform(id),true)
+    .then(r=>r??{fetched:0,inserted:0,busy:true})
+    .finally(()=>inflight.delete(id));
+  inflight.set(id,task);
   return task;
 }
 
-async function resolveSync(accountId: string): Promise<SyncResult> {
-  const db = getDb();
-  const [target] = await db
-    .select({
-      provider: accounts.provider,
-      parent: accounts.parentCatchAllId,
-      status: accounts.status,
-    })
-    .from(accounts)
-    .where(eq(accounts.id, accountId));
-  if (!target) throw new Error("邮箱不存在");
-  if (target.status === "paused") return { fetched: 0, inserted: 0, paused: true };
-  if (target.provider === "cloudflare_domain") return { fetched: 0, inserted: 0 };
-  if (target.provider === "forward_virtual") {
-    if (!target.parent) return { fetched: 0, inserted: 0 };
-    const [parent] = await db
-      .select({ id: accounts.id })
-      .from(accounts)
-      .where(
-        and(
-          eq(accounts.id, target.parent),
-          notInArray(accounts.provider, [...PASSIVE_PROVIDERS]),
-          eq(accounts.isCatchAll, true),
-        ),
-      );
-    if (!parent) throw new Error("请重新选择总收集邮箱");
-    return syncAccount(parent.id);
-  }
-  const result = await withAccountLock(accountId, () => doSyncAccount(accountId));
-  return result ?? { fetched: 0, inserted: 0, busy: true };
-}
+async function perform(id:string):Promise<SyncResult> {
+  const db=getDb();
+  const [box]=await db.select().from(accounts).where(eq(accounts.id,id));
+  if(!box || box.status==="paused" || box.authBlocked || isPermanentAuthError(box.lastError))
+    return {fetched:0,inserted:0,paused:true};
+  if(box.retryAt && box.retryAt.getTime()>Date.now()) return {fetched:0,inserted:0,retryAt:box.retryAt};
 
-async function doSyncAccount(accountId: string): Promise<SyncResult> {
-  const db = getDb();
-  const [account] = await db.select().from(accounts).where(eq(accounts.id, accountId)).limit(1);
-
-  if (!account) throw new Error("邮箱不存在");
-  if (account.status === "paused") return { fetched: 0, inserted: 0, paused: true };
-
-  // Never overwrite a new authorization or undo a pause made during a slow sync.
-  const unchanged = and(
-    eq(accounts.id, accountId),
-    ne(accounts.status, "paused"),
-    account.credentialsEnc ? eq(accounts.credentialsEnc, account.credentialsEnc) : undefined,
-  );
+  const guard=credentialGuard(id,box.credentialsEnc);
   try {
-    const creds = decodeCredentials(account.credentialsEnc);
-    if (!creds || creds.type !== account.provider) throw new Error("请检查邮箱凭据");
-    let result: SyncResult;
-    if (account.provider === "gmail_oauth") {
-      result = await syncGmailAccount(
-        account.id,
-        creds as GmailOAuthCredentials,
-        account.syncCursor,
-        account.isCatchAll,
-      );
-    } else if (account.provider === "outlook_oauth") {
-      result = await syncOutlookAccount(
-        account.id,
-        creds as OutlookOAuthCredentials,
-        account.syncCursor,
-        account.isCatchAll,
-      );
-    } else if (account.provider === "imap") {
-      result = await syncImapAccount(
-        account.id,
-        creds as ImapCredentials,
-        account.syncCursor,
-        account.isCatchAll,
-      );
-    } else {
-      throw new Error(`Unsupported provider: ${account.provider}`);
-    }
-
-    await db
-      .update(accounts)
-      .set({
-        syncCursor: result.nextCursor === undefined ? account.syncCursor : result.nextCursor,
-        credentialsEnc: result.updatedCredentials
-          ? encryptJson(result.updatedCredentials)
-          : account.credentialsEnc,
-        status: "active",
-        lastSyncAt: new Date(),
-        lastError: null,
-        updatedAt: new Date(),
-      })
-      .where(unchanged);
-
-    return result;
+    const creds=decodeCredentials(box.credentialsEnc);
+    if (!creds || creds.type!==box.provider) throw new Error("请检查邮箱凭据");
+    const result=await withProvider(guard.context,()=>{
+      const params=[box.syncCursor,box.isCatchAll,box.lastSyncAt] as const;
+      if (creds.type==="gmail_oauth") return syncGmailAccount(id,creds,...params);
+      if (creds.type==="outlook_oauth") return syncOutlookAccount(id,creds,...params);
+      return syncImapAccount(id,creds,...params);
+    });
+    const now=new Date();
+    const interval=Math.max(30,box.syncIntervalSec);
+    const due=new Date(now.getTime()+1000*(interval+Math.random()*Math.min(15,interval/10)));
+    const updated=result.updatedCredentials;
+    const changed=updated && JSON.stringify(updated)!==JSON.stringify(decodeCredentials(guard.credentials()));
+    const committed=await db.update(accounts).set({
+      syncCursor:result.nextCursor,
+      ...(changed?{credentialsEnc:encryptJson(updated)}:{}),
+      lastSyncAt:result.hasMore?box.lastSyncAt:now,
+      syncDueAt:result.hasMore?new Date(now.getTime()+1000):due,
+      ...(result.warning?{syncWarning:result.warning}:{}),
+      status:"active",lastError:null,updatedAt:now,syncFailures:0,retryAt:null,authBlocked:false,
+    }).where(guard.unchanged()).returning({id:accounts.id});
+    return committed.length?result:{...result,paused:true};
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const keepActiveOnFirstFlake =
-      account.status === "active" && !account.lastError && isTransientNetworkError(message);
-    await db
-      .update(accounts)
-      .set({
-        ...(keepActiveOnFirstFlake ? {} : { status: "error" as const }),
-        lastError: message.slice(0, 500),
-        updatedAt: new Date(),
-      })
-      .where(unchanged);
+    const policy=await providerFailure(id,guard.credentials(),err,"sync");
+    if(policy.deferred && policy.retryAt) return {fetched:0,inserted:0,retryAt:policy.retryAt};
     throw err;
   }
 }

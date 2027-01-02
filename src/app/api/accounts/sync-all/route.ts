@@ -1,94 +1,35 @@
 import { NextResponse } from "next/server";
-import { and, ne, notInArray } from "drizzle-orm";
-import { getDb } from "@/db";
-import { accounts } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth";
-import { handleApiError } from "@/lib/http";
-import { syncAccount } from "@/lib/mail/sync";
-import { PASSIVE_PROVIDERS } from "@/lib/mail/providers";
+import { handleApiError,isValidUuid,jsonError } from "@/lib/http";
+import { getSyncRun, cancelQueued,retryFailed,requestSync } from "@/lib/mail/queue";
 
-export const dynamic = "force-dynamic";
+export const dynamic="force-dynamic";
 
-export async function POST() {
+export async function GET(request:Request) {
   try {
     await requireAdmin();
-    const db = getDb();
+    const params=new URL(request.url).searchParams;
+    if(params.get("preview")==="1") return NextResponse.json(await requestSync("all",undefined,true));
+    const id=params.get("run");
+    if(id && !isValidUuid(id)) return jsonError("任务编号无效");
+    return NextResponse.json({run:await getSyncRun(id)});
+  }catch(err){return handleApiError(err);}
+}
 
-    const rows = await db
-      .select({
-        id: accounts.id,
-        email: accounts.email,
-      })
-      .from(accounts)
-      .where(and(ne(accounts.status, "paused"), notInArray(accounts.provider, [...PASSIVE_PROVIDERS])));
+export async function POST(){
+  try {
+    await requireAdmin();
+    return NextResponse.json({ok:true,...await requestSync("all")},{status:202});
+  }catch(err){return handleApiError(err);}
+}
 
-    if (rows.length === 0) {
-      return NextResponse.json({
-        ok: true,
-        total: 0,
-        succeeded: 0,
-        failed: 0,
-        fetched: 0,
-        inserted: 0,
-        errors: [],
-      });
-    }
-
-    let busy = 0;
-    let succeeded = 0;
-    let failed = 0;
-    let fetched = 0;
-    let inserted = 0;
-    const errors: Array<{ email: string; error: string }> = [];
-
-    const CONCURRENCY = 6;
-    const PER_ACCOUNT_TIMEOUT_MS = 25_000;
-    let idx = 0;
-    const workers = Array.from({ length: Math.min(CONCURRENCY, rows.length) }, async () => {
-      while (idx < rows.length) {
-        const current = idx;
-        idx += 1;
-        const acc = rows[current];
-        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const res = await Promise.race([
-            syncAccount(acc.id),
-            new Promise<never>((_, reject) => {
-              timeoutHandle = setTimeout(() => reject(new Error("同步超时")), PER_ACCOUNT_TIMEOUT_MS);
-            }),
-          ]);
-          if (res.busy || res.paused) {
-            busy += 1;
-            continue;
-          }
-          succeeded += 1;
-          fetched += res.fetched;
-          inserted += res.inserted;
-        } catch (err) {
-          failed += 1;
-          errors.push({
-            email: acc.email,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        } finally {
-          if (timeoutHandle) clearTimeout(timeoutHandle);
-        }
-      }
-    });
-
-    await Promise.allSettled(workers);
-
-    return NextResponse.json({
-      ok: true,
-      total: rows.length,
-      busy,
-      succeeded,
-      failed,
-      fetched,
-      inserted,
-      errors,
-    });
-  } catch (err) {
-    return handleApiError(err);
-  }
+export async function PATCH(request:Request) {
+  try {
+    await requireAdmin();
+    const data=await request.json().catch(()=>null);
+    if(typeof data?.runId!=="string" || !isValidUuid(data.runId)) return jsonError("任务编号无效");
+    if(data.action==="cancel") return NextResponse.json({run:await cancelQueued(data.runId)});
+    if(data.action==="retry") return NextResponse.json(await retryFailed(data.runId),{status:202});
+    return jsonError("请选择取消排队或重试失败项");
+  }catch(err){return handleApiError(err);}
 }

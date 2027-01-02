@@ -512,6 +512,20 @@ async function run() {
     testFirst: true,
     isCatchAll: true,
   };
+  const fixtureItems=Array.from({length:4},(_,i)=>({...imapInput,email:"batched"+i+"@example.invalid"}));
+  const countBefore=imap.logins.length;
+  const verified=await post("/api/accounts/import",{items:[...fixtureItems,fixtureItems[0]],dryRun:true});
+  assert.deepEqual(verified.results.map(r=>r.status),["ok","ok","ok","ok","skipped"]);
+  const proofs=verified.results.slice(0,4).map(r=>r.proof);
+  assert(proofs.every(Boolean));
+  assert(!JSON.stringify(verified).includes(imapInput.password));
+  const importedBatch=await post("/api/accounts/import",{items:fixtureItems,proofs});
+  assert(importedBatch.results.every(r=>r.status==="imported"));
+  assert.equal(imap.logins.length-countBefore,4);
+  await db.query("delete from accounts where email like 'batched%@example.invalid'");
+  const changedRow=await post("/api/accounts/import",{items:[{...fixtureItems[0],password:"rejected-credential"}],proofs:[proofs[0]]});
+  assert.equal(changedRow.results[0].status,"error");
+  console.log("✓ import preview, duplicate rows, unchanged proofs and changed credentials");
   const imapBox = (await post("/api/accounts", imapInput, 201)).account.id;
   const account = "/api/accounts/" + imapBox;
   const savedCreds = async () =>
@@ -526,9 +540,50 @@ async function run() {
   await patch(account, { isCatchAll: false }, 409);
   await remove(account, 409);
 
-  const firstSync = await post(account + "/sync");
-  assert.equal(firstSync.inserted, 1);
-  assert.equal((await post("/api/accounts/" + other + "/sync")).inserted, 0);
+  const syncPath="/api/accounts/sync-all";
+  const preview=await get(syncPath+"?preview=1");
+  assert.equal(preview.added,1);
+  assert.equal(preview.passive,2);
+  const unused=await post(syncPath,undefined,202);
+  assert.equal((await get(syncPath+"?run="+unused.runId)).run.queued,1);
+  const cancel=await patch(syncPath,{runId:unused.runId,action:"cancel"});
+  assert.equal(cancel.run.cancelled,1);
+  const two=await Promise.all([post(account+"/sync",undefined,202),post("/api/accounts/"+other+"/sync",undefined,202)]);
+  assert.equal(two[0].runId,two[1].runId);
+  assert.equal(two[0].added+two[1].added,1);
+  const aliases=await checkDb("insert into accounts(email,provider,parent_catch_all_id) select 'alias-'||i||'@example.invalid','forward_virtual',$1 from generate_series(1,24)i returning id",[imapBox]);
+  const aliasInput={name:"Alias collection",mode:"OTP",allowRawBody:false,accountIds:aliases.map(a=>a.id)};
+  const paths=[];
+  for(let i=0;i<3;i++) {
+    const rule=(await post("/api/shares",aliasInput,201)).rule;
+    paths.push({id:rule.id,url:"/api/public/"+rule.token+"/refresh"});
+  }
+  const before=imap.logins.length;
+  for(const p of paths) {
+    const result=await post(p.url,undefined,200,"visitor");
+    assert.equal(result.syncState,"queued");
+    assert(!result.syncedNow);
+  }
+  assert.equal((await checkDb("select * from mail_sync_jobs where state='queued'")).length,1);
+  await db.query("update mail_sync_jobs set state='running',lease=gen_random_uuid(),lease_until=now()-interval '1 second' where state='queued'");
+  env.IMAP_IDLE_MAX="0";
+  const pullWorker=start("dist-worker/worker/index.js");
+  const progress=()=>get(syncPath+"?run="+two[0].runId);
+  await waitFor(async()=> (await progress()).run.succeeded===1,"resume expired lease");
+  assert.equal((await progress()).run.inserted,1);
+  assert.equal((await post(account+"/sync",undefined,202)).cooling,1);
+  assert.equal((await post(syncPath,undefined,202)).notDue,1);
+  assert.equal(imap.logins.length-before,1);
+  pullWorker.kill("SIGTERM");
+  await once(pullWorker,"exit");
+  for(const p of paths) await remove("/api/shares/"+p.id);
+  await db.query("delete from accounts where id=any($1::uuid[])",[aliases.map(a=>a.id)]);
+  await db.query("update accounts set retry_at=now()+interval '300 seconds' where id=$1",[imapBox]);
+  const limited=await post(account+"/sync",undefined,202);
+  assert.equal(limited.cooling,1);
+  assert(limited.retryAt>Date.now()+290000);
+  await db.query("update accounts set retry_at=null where id=$1",[imapBox]);
+  console.log("✓ queue acceptance, cancellation, restart, 24 aliases, 3 rules, cooldown and one login");
   const loop = (await get("/api/emails?accountId=" + imapBox)).emails[0];
   assert.equal(loop.subject, "Loopback mailbox");
   const pending = async () => checkDb("select * from email_flag_jobs where email_id=$1", [loop.id]);
@@ -548,7 +603,7 @@ async function run() {
   await post(account + "/retry", { expected: 1 });
   await patch(account, { status: "paused" });
   await post(account + "/sync", undefined, 409);
-  assert.equal((await post("/api/accounts/sync-all")).total, 0);
+  assert.equal((await post("/api/accounts/sync-all",undefined,202)).total, 0);
   const worker = start("dist-worker/worker/index.js");
   await delay(3200);
   assert.equal(worker.exitCode, null);

@@ -3,15 +3,17 @@
 import { useMemo, useState } from "react";
 import { FileUp, ListChecks } from "lucide-react";
 import { messageOf, sendJson } from "@/lib/client";
-import { parseImportText } from "@/lib/import";
+import { duplicateImportRows, parseImportText } from "@/lib/import";
 import { cn } from "@/lib/utils";
 import { Feedback, Field, Modal, Spinner } from "../ui";
+import { useDiscardGuard } from "../confirm-dialog";
 import { CopyButton } from "../copy-button";
 
 interface Result {
   email: string;
   status: "ok" | "error" | "imported" | "skipped";
   message: string;
+  proof?:string;
 }
 
 const examples = [
@@ -51,7 +53,12 @@ export function BatchImport({
   const [rows, setRows] = useState<Result[]>([]);
   const [done, setDone] = useState(false);
   const busy = !!running;
-  const valid = rows.filter((r) => r.status === "ok" || r.status === "imported").length;
+  const valid=rows.filter(r=>r.status==="ok").length;
+  const failed=rows.filter(r=>r.status==="error").length;
+  const imported=rows.filter(r=>r.status==="imported").length;
+  const [progress,setProgress]=useState("");
+  const [returning,setReturning]=useState(false);
+  const guard=useDiscardGuard(Boolean(source.trim() && (!done || failed)),()=>returning?back():close());
   function reset() {
     setRows([]);
     setDone(false);
@@ -67,7 +74,7 @@ export function BatchImport({
     }
   }, [source]);
 
-  async function run(dryRun: boolean) {
+  async function run(dryRun: boolean,retryOnly=false) {
     if (busy) return;
     if (!parsed.items) {
       setError(parsed.error || "请先输入数据");
@@ -78,17 +85,23 @@ export function BatchImport({
     try {
       // Split large imports so a slow server cannot stall the entire batch.
       const results: Result[] = [];
-      const ready = parsed.items
-        .map((item, i) => ({ item, i }))
-        .filter(({ i }) => dryRun || rows[i]?.status === "ok");
-      const batchSize = testConnections ? 4 : 100;
-      const merged = dryRun ? [] : [...rows];
+      const duplicates=duplicateImportRows(parsed.items);
+      const merged:Result[]=retryOnly || !dryRun?rows.slice():[];
+      for (const [i,duplicate] of duplicates) {
+        merged[i]={status:"skipped",email:duplicate.email,message:"第 "+(i+1)+" 行与第 "+(duplicate.first+1)+" 行重复"};
+      }
+      const ready=parsed.items.map((item,i)=>({item,i})).filter(({i})=>
+        !duplicates.has(i) && (retryOnly?rows[i]?.status==="error":dryRun || rows[i]?.status==="ok"));
+      const batchSize=testConnections?4:100;
+      setDone(false);
       for (let i = 0; i < ready.length; i += batchSize) {
         const chunk = ready.slice(i, i + batchSize);
+        setProgress((dryRun?"正在检查 ":"正在导入 ")+(i+1)+"–"+(i+chunk.length)+" / "+ready.length);
         const reply = await sendJson<{ results: Result[] }>("/api/accounts/import", {
           dryRun,
           testConnections,
           items: chunk.map((r) => r.item),
+          proofs:dryRun?undefined:chunk.map(r=>rows[r.i]?.proof??null),
         });
         reply.results.forEach((row, j) => {
           const idx = chunk[j].i;
@@ -98,10 +111,11 @@ export function BatchImport({
           };
           results.push(row);
         });
-        setRows([...merged]);
+        setRows(merged.slice());
       }
       if (!dryRun) {
         setDone(true);
+        if(!merged.some(r=>r.status==="error")) setSource("");
         if (results.some((r) => r.status === "imported")) reload();
       }
     } catch (e) {
@@ -109,23 +123,26 @@ export function BatchImport({
       if (!dryRun) reload();
     } finally {
       setRunning(null);
+      setProgress("");
     }
   }
 
   return (
+    <>
     <Modal
       title="批量导入"
       busy={busy}
-      onClose={close}
+      onClose={()=>{setReturning(false);guard.requestClose();}}
       dismiss={false}
       className="sm:w-[640px]"
       footer={
         <>
-          <button type="button" className="btn btn-plain mr-auto" disabled={busy} onClick={back}>
+          <button type="button" className="btn btn-plain mr-auto" disabled={busy} onClick={()=>{setReturning(true); if(!source.trim() || done && !failed) back(); else guard.requestClose();}}>
             返回
           </button>
+          {failed>0 && !busy && <button type="button" className="btn" onClick={()=>void run(true,true)}>仅重查失败项</button>}
           {done ? (
-            <button className="btn btn-primary" onClick={close}>
+            <button className="btn btn-primary" onClick={()=>{setReturning(false);if(!failed)close();else guard.requestClose();}}>
               完成
             </button>
           ) : rows.length && !error && valid ? (
@@ -192,11 +209,12 @@ export function BatchImport({
           />
           检查 IMAP 连接
         </label>
+        {progress && <div className="hint" role="status">{progress}</div>}
         {rows.length > 0 && (
           <div aria-live="polite">
             <div className="mb-2 flex justify-between text-[13px]">
               <span>
-                {done ? "已导入" : "检查通过"} {valid} / {parsed.items?.length}
+                {done ? "已导入 "+imported : "可导入 "+valid} 个 · 跳过 {rows.filter(r=>r.status==="skipped").length} 个{failed>0?" · 失败 "+failed+" 个":""}
               </span>
               {busy && <Spinner />}
             </div>
@@ -226,5 +244,6 @@ export function BatchImport({
         <Feedback error={error} />
       </div>
     </Modal>
+    {guard.dialog}</>
   );
 }

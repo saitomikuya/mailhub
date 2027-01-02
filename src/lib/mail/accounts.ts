@@ -40,7 +40,7 @@ export async function insertMailbox(input: Input, upsertOAuth = false) {
           .set({
             credentialsEnc: input.credentialsEnc,
             status: "active",
-            lastError: null,
+            lastError: null, authBlocked:false, syncFailures:0, retryAt:null, syncDueAt:new Date(),
             updatedAt: new Date(),
           })
           .where(eq(accounts.id, existing.id));
