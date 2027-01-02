@@ -783,7 +783,17 @@ async function run() {
   }
   if (withBrowser) {
     const { browserFlow } = await import("../tests/browser-flow.mjs");
-    await browserFlow({ origin, username, password: next, mail, token: receiptShare.token });
+    const limited = (await post("/api/shares", {
+      ...single,
+      name: "Subject only",
+      allowRawBody: false,
+      allowDownloadAttachments: false,
+    }, 201)).rule;
+    assert.equal(limited.allowRawBody, false);
+    await browserFlow({
+      origin, username, password: next, mail, token: receiptShare.token, limitedToken: limited.token,
+    });
+    await remove("/api/shares/" + limited.id);
   }
   const logPath = "/api/shares/" + receiptShare.id + "/logs";
   await waitFor(

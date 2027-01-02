@@ -1,32 +1,19 @@
-import { subscribeEvents, type NewEmailEvent } from "@/db/pubsub";
+import { ShareEvents } from "@/lib/share-events";
 import { getClientIp, handleApiError, PUBLIC_NOINDEX_HEADERS } from "@/lib/http";
 import { accessDeadline, findActiveRule } from "@/lib/share-access";
-import { sha256Hex } from "@/lib/crypto";
-import type { ShareRule } from "@/db/schema";
-import { verifyPublicEmailAccess } from "@/lib/public-share";
+import { visiblePublicIds } from "@/lib/public-share";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
-// Share only in-flight event matching. Each subscriber is independently
-// authorised and the cached promise dies as soon as the query finishes.
-const matching = new Map<string, Promise<boolean>>();
-function matchesEvent(rule: ShareRule, emailId: string) {
-  const key = [rule.id, rule.updatedAt.valueOf(), emailId].join("/");
-  const active = matching.get(key);
-  if (active) return active;
-  const pending = findActiveRule(rule.token)
-    .then(
-      async (current) =>
-        !!current &&
-        current.id === rule.id &&
-        current.updatedAt.valueOf() === rule.updatedAt.valueOf() &&
-        Boolean(await verifyPublicEmailAccess(current, emailId)),
-    )
-    .finally(() => matching.delete(key));
-  matching.set(key, pending);
-  return pending;
-}
+// Routing is only an optimisation. Verify the persisted rule and the
+// visible window before publishing any message identifier.
+const shares = new ShareEvents(async (rule) => {
+  const active = await findActiveRule(rule.token);
+  if (!active || active.id !== rule.id || active.updatedAt.valueOf() !== rule.updatedAt.valueOf())
+    return null;
+  return visiblePublicIds(active);
+});
 
 export async function GET(request: Request, context: { params: Promise<{ token: string }> }) {
   const { token } = await context.params;
@@ -50,11 +37,6 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
 
   const deadline = await accessDeadline(rule).catch(handleApiError);
   if (deadline instanceof Response) return deadline;
-  const deliveries =
-    rule.whitelistConfig.recipientScope === "envelope"
-      ? new Set(rule.whitelistConfig.recipientEmails?.map((a) => sha256Hex(a.toLowerCase().trim())))
-      : null;
-  const targetAccounts = new Set(rule.accountIds);
   const encoder = new TextEncoder();
   let cleanup = () => {};
 
@@ -75,55 +57,23 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
         deadline: Number.isFinite(deadline) ? deadline : null,
       });
 
-      const unsub = subscribeEvents("new_email", (payload) => {
-        void (async () => {
-          try {
-            const evt = JSON.parse(payload) as NewEmailEvent;
-            if (
-              !targetAccounts.has(evt.accountId) ||
-              (rule.sourceEmailId && rule.sourceEmailId !== evt.emailId)
-            )
-              return;
-            if (deliveries && evt.delivery && !deliveries.has(evt.delivery)) return;
-            if (
-              Date.now() >= deadline ||
-              !(await matchesEvent(rule, evt.emailId)) ||
-              Date.now() >= deadline
-            )
-              return;
+      const close = () => {
+        cleanup();
+        try {
+          controller.close();
+        } catch {
+          // Already disconnected.
+        }
+      };
+      const unsubscribe = shares.subscribe(rule, {
+        message(evt) {
+          if (Date.now() < deadline)
             send("new_email", { emailId: evt.emailId, receivedAt: evt.receivedAt });
-          } catch {
-            // ignore
-          }
-        })();
-      });
-
-      const removed = subscribeEvents("flags_changed", (payload) => {
-        try {
-          const evt = JSON.parse(payload) as {
-            accountIds: string[];
-            removed: boolean;
-            reconnected?: boolean;
-          };
-          if (
-            evt.reconnected ||
-            (evt.removed && evt.accountIds.some((id) => targetAccounts.has(id)))
-          )
-            send("revalidate", {});
-        } catch {
-          /* Ignore invalid notifications. */
-        }
-      });
-      const changed = subscribeEvents("rule_changed", (payload) => {
-        try {
-          if (JSON.parse(payload).id === rule.id) {
-            send("rule_changed", {});
-            cleanup();
-            controller.close();
-          }
-        } catch {
-          /* Client disconnected. */
-        }
+        },
+        invalidate(reason) {
+          send(reason, {});
+          if (reason === "rule_changed") close();
+        },
       });
 
       let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -134,12 +84,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
           return;
         }
         send("rule_changed", {});
-        cleanup();
-        try {
-          controller.close();
-        } catch {
-          /* closed */
-        }
+        close();
       };
       const heartbeat = setInterval(() => {
         try {
@@ -152,20 +97,14 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       cleanup = () => {
         clearInterval(heartbeat);
         clearTimeout(expiry);
-        unsub();
-        changed();
-        removed();
+        unsubscribe();
+        request.signal.removeEventListener("abort", close);
       };
-      expire();
-
-      request.signal.addEventListener("abort", () => {
-        cleanup();
-        try {
-          controller.close();
-        } catch {
-          // already closed
-        }
-      });
+      if (request.signal.aborted) close();
+      else {
+        request.signal.addEventListener("abort", close, { once: true });
+        expire();
+      }
     },
     cancel() {
       cleanup();

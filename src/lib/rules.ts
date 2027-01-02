@@ -277,6 +277,74 @@ export function evaluateEmailAgainstRule(
   now: Date = new Date(),
   options: { ignoreTimeWindow?: boolean } = {},
 ): RuleEvaluationResult {
+  return prepareRuleMatcher(rule, now, options)(email);
+}
+
+// Only built-in literal terms are compiled. Custom text stays literal and is
+// evaluated separately, including cases where a default was explicitly disabled.
+const sensitivePreset = new RegExp(
+  DEFAULT_SENSITIVE_BLACKLIST.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"),
+);
+
+function prepareFilters(rule: EvaluatableRule) {
+  const wl = rule.whitelistConfig ?? {};
+  const domains = normalizeList(wl.senderDomains).map((d) => d.replace(/^@/, ""));
+  const emails = normalizeList(wl.senderEmails);
+  const recipientEmails = normalizeList(wl.recipientEmails);
+  const subjectKeywords = normalizeList(wl.subjectKeywords);
+  const bodyKeywords = normalizeList(wl.bodyKeywords);
+  const subjectRegexStr = wl.subjectRegex?.trim() ?? "";
+
+  const bl = rule.blacklistConfig ?? { useDefaultSensitivePreset: true };
+  const disabledDefaults = new Set(normalizeList(bl.disabledDefaultKeywords));
+  const defaultTerms = bl.useDefaultSensitivePreset
+    ? DEFAULT_SENSITIVE_BLACKLIST.filter((t) => !disabledDefaults.has(t.toLowerCase()))
+    : [];
+  return {
+    accounts: new Set(rule.accountIds),
+    wl,
+    domains,
+    emails,
+    recipientEmails,
+    subjectKeywords,
+    bodyKeywords,
+    subjectRegexStr,
+    bl,
+    defaultTerms,
+    keywords: normalizeList(bl.keywords),
+  };
+}
+
+// Reuse normalized criteria within one read, never across edits or visitors.
+export function prepareRuleMatcher(
+  rule: EvaluatableRule,
+  now: Date,
+  options: { ignoreTimeWindow?: boolean } = {},
+) {
+  const filters = prepareFilters(rule);
+  return (email: EvaluatableEmail) => matchPrepared(email, rule, filters, now, options);
+}
+
+function matchPrepared(
+  email: EvaluatableEmail,
+  rule: EvaluatableRule,
+  filters: ReturnType<typeof prepareFilters>,
+  now: Date,
+  options: { ignoreTimeWindow?: boolean },
+): RuleEvaluationResult {
+  const {
+    accounts,
+    wl,
+    domains,
+    emails,
+    recipientEmails,
+    subjectKeywords,
+    bodyKeywords,
+    subjectRegexStr,
+    bl,
+    defaultTerms,
+    keywords,
+  } = filters;
   if (email.isDeleted) {
     return {
       allowed: false,
@@ -290,8 +358,7 @@ export function evaluateEmailAgainstRule(
 
   // 1. Account check
   const accountMatched =
-    rule.accountIds.includes(email.accountId) &&
-    (!rule.sourceEmailId || rule.sourceEmailId === email.id);
+    accounts.has(email.accountId) && (!rule.sourceEmailId || rule.sourceEmailId === email.id);
   if (!accountMatched) {
     return {
       allowed: false,
@@ -329,14 +396,6 @@ export function evaluateEmailAgainstRule(
   const combinedLower = `${subjectLower}\n${bodyLower}`;
 
   // 3. Whitelist check (every configured field category must match at least one item)
-  const wl = rule.whitelistConfig ?? {};
-  const domains = normalizeList(wl.senderDomains).map((d) => d.replace(/^@/, ""));
-  const emails = normalizeList(wl.senderEmails);
-  const recipientEmails = normalizeList(wl.recipientEmails);
-  const subjectKeywords = normalizeList(wl.subjectKeywords);
-  const bodyKeywords = normalizeList(wl.bodyKeywords);
-  const subjectRegexStr = wl.subjectRegex?.trim() ?? "";
-
   if (recipientEmails.length > 0 || wl.recipientScope === "envelope") {
     const actualRecipients = new Set<string>();
     const env = (email.envelopeTo ?? "").trim().toLowerCase();
@@ -427,25 +486,23 @@ export function evaluateEmailAgainstRule(
   }
 
   // 4. Blacklist check (any hit forces DENY)
-  const bl = rule.blacklistConfig ?? { useDefaultSensitivePreset: true };
-  const disabledDefaults = new Set(normalizeList(bl.disabledDefaultKeywords));
-  const defaultTerms = bl.useDefaultSensitivePreset
-    ? DEFAULT_SENSITIVE_BLACKLIST.filter((t) => !disabledDefaults.has(t.toLowerCase()))
-    : [];
-  const blockTerms = [...defaultTerms, ...normalizeList(bl.keywords)];
-
-  for (const term of blockTerms) {
-    if (term && combinedLower.includes(term)) {
-      return {
-        allowed: false,
-        expired: false,
-        accountMatched: true,
-        whitelistMatched: true,
-        blockedByBlacklist: true,
-        blockedTerm: term,
-        reason: `命中安全黑名单: "${term}"`,
-      };
-    }
+  // The constant literal prefilter only skips a full scan for misses.
+  // Preserve list order and disabled defaults when reporting a match.
+  const presetHit =
+    defaultTerms.length && sensitivePreset.test(combinedLower)
+      ? defaultTerms.find((t) => combinedLower.includes(t))
+      : undefined;
+  const term = presetHit ?? keywords.find((t) => combinedLower.includes(t));
+  if (term) {
+    return {
+      allowed: false,
+      expired: false,
+      accountMatched: true,
+      whitelistMatched: true,
+      blockedByBlacklist: true,
+      blockedTerm: term,
+      reason: `命中安全黑名单: "${term}"`,
+    };
   }
 
   if (bl.regex?.trim()) {

@@ -173,9 +173,19 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
     };
     window.addEventListener("online", resume);
     window.addEventListener("offline", disconnect);
-    const check = setInterval(() => {
-      if (!document.hidden) void load(true);
-    }, 90_000);
+    // Spread periodic reconciliation after a shared outage or mass page load.
+    // Rule changes and access deadlines still invalidate the page immediately.
+    let check: ReturnType<typeof setTimeout>;
+    const reconcile = () => {
+      check = setTimeout(
+        () => {
+          if (!document.hidden && !invalidated) void load(true);
+          if (!invalidated) reconcile();
+        },
+        80000 + Math.random() * 20000,
+      );
+    };
+    reconcile();
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("pageshow", resume);
     return () => {
@@ -185,7 +195,7 @@ export function useShare(token: string, initial?: { data?: Feed; failure?: Failu
       clearTimeout(deadlineTimer);
       window.removeEventListener("online", resume);
       window.removeEventListener("offline", disconnect);
-      clearInterval(check);
+      clearTimeout(check);
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("pageshow", resume);
       events.close();

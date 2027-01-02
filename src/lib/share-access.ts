@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { and, eq, gt, isNull, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import { shareRules, type ShareRule } from "@/db/schema";
 import { decryptJson, encryptJson } from "./crypto";
@@ -9,20 +9,58 @@ const COOKIE = "mailhub_share";
 const SESSION_DURATION = 12 * 60 * 60 * 1000;
 type Ticket = { id: string; token: string; version: number; expires: number };
 
-export async function findActiveRule(token: string): Promise<ShareRule | null> {
-  if (!/^[\w-]{16,128}$/.test(token)) return null;
-  const [rule] = await getDb()
+type Lookup = ReturnType<typeof Promise.withResolvers<ShareRule | null>>;
+const lookups = new Map<string, Lookup>();
+
+// Coalesce the same tick's lookups, including distinct links. The map is
+// cleared before issuing SQL, so requests after an edit cannot join an old
+// read. Only the rule is shared. Each caller still checks its own ticket.
+function flushLookups() {
+  const keys = [...lookups.keys()];
+  const batch = new Map(lookups);
+  lookups.clear();
+  for (let i = 0; i < keys.length; i += 64) {
+    const tokens = keys.slice(i, i + 64);
+    void readRules(tokens)
+      .then((rows) => {
+        const index = new Map(rows.map((r) => [r.token, r]));
+        const now = Date.now();
+        for (const token of tokens) {
+          const rule = index.get(token);
+          batch
+            .get(token)!
+            .resolve(rule && (!rule.expiresAt || rule.expiresAt.getTime() > now) ? rule : null);
+        }
+      })
+      .catch((e) => {
+        for (const token of tokens) batch.get(token)!.reject(e);
+      });
+  }
+}
+
+async function readRules(tokens: string[]) {
+  return getDb()
     .select()
     .from(shareRules)
     .where(
       and(
-        eq(shareRules.token, token),
+        inArray(shareRules.token, tokens),
         eq(shareRules.isActive, true),
         or(isNull(shareRules.expiresAt), gt(shareRules.expiresAt, new Date())),
       ),
     )
-    .limit(1);
-  return rule ?? null;
+    .limit(tokens.length);
+}
+
+export async function findActiveRule(token: string): Promise<ShareRule | null> {
+  if (!/^[\w-]{16,128}$/.test(token)) return null;
+  if (!lookups.size) setImmediate(flushLookups);
+  let pending = lookups.get(token);
+  if (!pending) {
+    pending = Promise.withResolvers<ShareRule | null>();
+    lookups.set(token, pending);
+  }
+  return pending.promise;
 }
 
 export async function unlockRule(rule: ShareRule, request: Request) {

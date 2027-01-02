@@ -9,7 +9,7 @@ import {
   type ShareRule,
 } from "@/db/schema";
 import { extractEmailData, filterActionLinks, hasCustomActionLinkFilter } from "./extractor";
-import { evaluateEmailAgainstRule, type EvaluatableRule } from "./rules";
+import { prepareRuleMatcher, type EvaluatableRule } from "./rules";
 import { cleanSnippet } from "./sanitizer";
 
 export { getActiveRuleByToken } from "./share-access";
@@ -172,12 +172,13 @@ export async function evaluateCandidates(
 ) {
   const now = new Date();
   const maxItems = rule.maxItems ?? 10;
+  const evaluate = prepareRuleMatcher(rule, now, { ignoreTimeWindow: diagnostics });
   async function read(limit: number) {
     const rows = await getRuleCandidates(rule, includeHtml, diagnostics, now, limit);
     let count = 0;
     const candidates = [];
     for (const email of rows) {
-      const result = evaluateEmailAgainstRule(email, rule, now, { ignoreTimeWindow: diagnostics });
+      const result = evaluate(email);
       const expired = !!(
         rule.timeWindowMinutes &&
         email.receivedAt.getTime() < now.getTime() - rule.timeWindowMinutes * 60_000
@@ -219,9 +220,35 @@ async function visibleRows(rule: ShareRule, includeHtml = false) {
   return candidates.filter((c) => c.result.allowed && !c.expired && !c.limited).map((c) => c.email);
 }
 
+export async function visiblePublicIds(rule: ShareRule) {
+  return new Set((await visibleRows(rule)).map((row) => row.id));
+}
+
+// Form batches only until the next turn of the event loop. Remove the key
+// BEFORE reading: a later visitor must never inherit a pre-deletion snapshot.
+// The route checks each request's own rate limit, passcode and expiry.
+const waiting = new Map<string, Promise<PublicEmailDTO[]>>();
 export async function getFilteredPublicEmails(
   rule: ShareRule,
   options: { q?: string; summary?: boolean } = {},
+): Promise<PublicEmailDTO[]> {
+  if (!options.summary || options.q) return readPublicEmails(rule, options);
+  const key = JSON.stringify([rule.id, rule.token, rule.updatedAt.valueOf()]);
+  const existing = waiting.get(key);
+  if (existing) return existing;
+  const result = new Promise<PublicEmailDTO[]>((resolve) => {
+    setImmediate(() => {
+      waiting.delete(key);
+      resolve(readPublicEmails(rule, options));
+    });
+  });
+  waiting.set(key, result);
+  return result;
+}
+
+async function readPublicEmails(
+  rule: ShareRule,
+  options: { q?: string; summary?: boolean },
 ): Promise<PublicEmailDTO[]> {
   const db = getDb();
   const q = options.q?.trim().toLowerCase() ?? "";

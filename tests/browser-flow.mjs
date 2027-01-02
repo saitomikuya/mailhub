@@ -93,7 +93,7 @@ export async function checkSetupForm({ origin, username, password }) {
   }
 }
 
-export async function browserFlow({ origin, username, password, mail, token }) {
+export async function browserFlow({ origin, username, password, mail, token, limitedToken }) {
   assert.equal(new URL(origin).hostname, "127.0.0.1");
   const browser = await chromium.launch({
     headless: true,
@@ -228,6 +228,13 @@ export async function browserFlow({ origin, username, password, mail, token }) {
     await images(guest, false, 1);
     await btn(guest, "自动显示外部图片").click();
     await images(guest, true, 2);
+    await checkWidth(guest);
+    const limited = await go(guest, "/s/" + limitedToken);
+    assert(!(await limited.text()).includes("https://images.example.invalid/receipt.gif"));
+    await guest.getByText("Order 10%_off", { exact: true }).first().waitFor();
+    assert.equal(await guest.locator('iframe[title="邮件正文预览"]').count(), 0);
+    assert.equal(await btn(guest, "隐藏外部图片").count(), 0);
+    assert.equal(pictures.get(guest).length, 2);
     console.log(
       "✓ MIME images, default remote loading without referrer, opt-out across reload and restore",
     );

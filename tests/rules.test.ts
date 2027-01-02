@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { evaluateEmailAgainstRule, SHARE_RULE_PRESETS, validateRegexPattern } from "@/lib/rules";
+import {
+  DEFAULT_SENSITIVE_BLACKLIST,
+  evaluateEmailAgainstRule,
+  prepareRuleMatcher,
+  SHARE_RULE_PRESETS,
+  validateRegexPattern,
+} from "@/lib/rules";
 
 const ACCOUNT_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -11,6 +17,34 @@ describe("share rule evaluation", () => {
     blacklistConfig: netflixPreset.blacklistConfig,
     timeWindowMinutes: netflixPreset.timeWindowMinutes,
   };
+
+  it("retains every preset term, its priority and literal custom keywords across a batch", () => {
+    const now = new Date();
+    const mail = {
+      id: "mail",
+      accountId: ACCOUNT_ID,
+      fromAddress: "qa@example.invalid",
+      subject: "Test",
+      receivedAt: now,
+      textBody: "",
+    };
+    const match = prepareRuleMatcher({ ...rule, whitelistConfig: {},
+      blacklistConfig: { useDefaultSensitivePreset: true } }, now);
+    for (const term of DEFAULT_SENSITIVE_BLACKLIST) {
+      const result = match({ ...mail, textBody: "Hello " + term.toUpperCase() });
+      expect(result.allowed).toBe(false);
+      expect(result.blockedTerm).toBe(DEFAULT_SENSITIVE_BLACKLIST.find((t) => term.includes(t)));
+    }
+    expect(match({ ...mail, subject: "安全提醒", textBody: "Reset Password" }).blockedTerm)
+      .toBe("reset password");
+    const relaxed = prepareRuleMatcher({ ...rule, whitelistConfig: {},
+      blacklistConfig: { useDefaultSensitivePreset: true, disabledDefaultKeywords: ["Reset Password"], keywords: ["X.*Y"] },
+    }, now);
+    expect(relaxed({ ...mail, subject: "reset password", textBody: "x1y" }).allowed).toBe(true);
+    expect(relaxed({ ...mail, subject: "reset password X.*Y" }).blockedTerm).toBe("x.*y");
+    expect(relaxed({ ...mail, subject: "reset password", textBody: "重置密码" }).blockedTerm).toBe("重置密码");
+    expect(match(mail).allowed).toBe(true);
+  });
 
   it("allows matching Netflix temporary access code inside time window", () => {
     const now = new Date("2026-12-27T10:00:00Z");
