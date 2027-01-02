@@ -581,3 +581,62 @@ kbd {
     gap: 0;
   }
 }
+
+/* Width follows the pane, not the browser. A split reader can be as
+   narrow as a phone even on desktop. */
+.inbox .mailbox-row, .inbox .folder-row { min-height: 44px; }
+.list-actions:has(.list-select input:checked),
+.list-actions:has(.list-select input:indeterminate) {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.list-actions .text-red-600 { margin-left: 8px; }
+.jump-page { width: 62px; }
+.jump-page input.control {
+  min-height: 28px;
+  height: 28px;
+  font-size: 12px;
+  padding: 3px;
+  border-radius: 7px;
+}
+.inbox .mail-items[inert] { opacity: .58; }
+.mail-list .pager { min-width:0; }
+.reader-tools .reader-share { color: var(--accent); }
+@container threads (max-width:680px) {
+  .list-actions .mark-all, .jump-page { display:none; }
+  .list-actions .pager > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 1;
+  }
+  .list-actions .pager { flex: 1; justify-content: end; }
+  .list-actions .pager .icon-btn { flex: none; }
+  .list-actions { height: 49px; }
+}
+@container threads (max-width:400px) {
+  .list-actions .pager > span { max-width: 76px; }
+  .list-actions:has(input:checked) .list-select span,
+  .list-actions:has(input:indeterminate) .list-select span { font-size:11px; }
+  .list-actions .text-red-600 { margin-left: 3px; }
+}
+@container threads (max-width:350px) {
+  .list-actions .pager > span { max-width: 58px; }
+  .list-actions .pager > svg { display:none; }
+}
+@container reader (max-width:385px) {
+  .reader-tools .reader-share { padding-inline: 9px; min-height: 36px; }
+  .reader-tools .reader-share span { display: none; }
+}
+@media (pointer:coarse) {
+  .inbox .quick-folders button { line-height: 42px; }
+  .inbox .reader-tools .icon-btn, .inbox .list-actions .icon-btn,
+  .inbox .sync-button, .inbox .mail-selector { min-height: 44px; }
+  .inbox .reader-tools .icon-btn, .inbox .pager .icon-btn { width: 42px; }
+  .inbox .list-select { min-height: 44px; }
+  .inbox .mailbox-toggle { width: 40px; height: 44px; }
+  .inbox .reader-tools { gap:0; padding:0 5px; }
+}
+@media (pointer:coarse) and (max-width:350px) {
+  .inbox .reader-tools .icon-btn { width: 38px; min-width: 38px; }
+}

@@ -31,7 +31,7 @@ export async function GET(request: Request) {
       const unsub = subscribeEvents("new_email", (payload) => {
         try {
           const parsed = JSON.parse(payload);
-          send("new_email", parsed);
+          send("new_email", { accountId: parsed.accountId, emailId: parsed.emailId, receivedAt: parsed.receivedAt });
         } catch {
           // ignore
         }

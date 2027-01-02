@@ -71,7 +71,7 @@ function PreviewRow({
         {email.subject || "（无主题）"}
       </div>
       <div title={email.fromAddress} className="truncate text-quiet">
-        {email.fromAddress}
+        {email.fromAddress}{email.recipient ? " → " + email.recipient : ""}
       </div>
       <div className="text-[11px] tabular-nums text-quiet">{formatDateTime(email.receivedAt)}</div>
       {hasLinks && (

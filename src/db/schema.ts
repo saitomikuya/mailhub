@@ -56,6 +56,8 @@ export interface WhitelistConfig {
   senderDomains?: string[];
   senderEmails?: string[];
   recipientEmails?: string[];
+  // Missing on existing links, which continue to match envelope or To/Cc.
+  recipientScope?: "envelope" | "headers" | "domain";
   subjectKeywords?: string[];
   subjectRegex?: string;
   bodyKeywords?: string[];

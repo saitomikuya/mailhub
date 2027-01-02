@@ -88,7 +88,7 @@ export async function getRuleCandidates(
   rule: EvaluatableRule,
   includeHtml = false,
   ignoreWindow = false,
-  preFilterWhitelist = false,
+  now = new Date(),
 ) {
   if (!rule.accountIds?.length) return [];
   const conditions: SQL[] = [
@@ -100,10 +100,10 @@ export async function getRuleCandidates(
   }
   if (!ignoreWindow && rule.timeWindowMinutes) {
     conditions.push(
-      gte(emails.receivedAt, new Date(Date.now() - rule.timeWindowMinutes * 60_000)),
+      gte(emails.receivedAt, new Date(now.getTime() - rule.timeWindowMinutes * 60_000)),
     );
   }
-  if (preFilterWhitelist && rule.whitelistConfig) {
+  if (rule.whitelistConfig) {
     const wl = rule.whitelistConfig;
     const domains = normalizeWhitelistValues(wl.senderDomains).map((d) => d.replace(/^@/, ""));
     const senderEmails = normalizeWhitelistValues(wl.senderEmails);
@@ -124,14 +124,9 @@ export async function getRuleCandidates(
 
     const recipientEmails = normalizeWhitelistValues(wl.recipientEmails);
     if (recipientEmails.length > 0) {
-      const recipientPreds: SQL[] = [];
-      for (const r of recipientEmails) {
-        recipientPreds.push(
-          sql`(lower(trim(coalesce(${emails.envelopeTo}, ''))) = ${r} OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${emails.toAddresses}) AS addr WHERE lower(trim(addr)) = ${r}))`,
-        );
-      }
-      const recipientOr = or(...recipientPreds);
-      if (recipientOr) conditions.push(recipientOr);
+      const delivered = inArray(sql`lower(trim(${emails.envelopeTo}))`, recipientEmails);
+      const headers = sql`mailhub_normalized_recipients(${emails.toAddresses}) && ARRAY[${sql.join(recipientEmails.map(r => sql`${r}`), sql`,`)}]::text[]`;
+      conditions.push(wl.recipientScope === "envelope" ? delivered : or(delivered, headers)!);
     }
 
     const subjectKeywords = normalizeWhitelistValues(wl.subjectKeywords);
@@ -164,15 +159,31 @@ export async function getRuleCandidates(
     .limit(SHARE_SCAN_LIMIT);
 }
 
-async function visibleRows(rule: ShareRule, includeHtml = false) {
-  const rows = await getRuleCandidates(rule, includeHtml, false, true);
+// Expired diagnostics can only follow in-window rows (identical descending
+// order). A preview may show them, but cannot displace any visible row.
+export async function evaluateCandidates(
+  rule: EvaluatableRule & { maxItems?: number },
+  includeHtml: boolean,
+  diagnostics = false,
+) {
   const now = new Date();
-  const visible = [];
-  for (const row of rows) {
-    if (evaluateEmailAgainstRule(row, rule, now).allowed) visible.push(row);
-    if (visible.length >= rule.maxItems) break;
+  const rows = await getRuleCandidates(rule, includeHtml, diagnostics, now);
+  let count = 0;
+  const candidates = [];
+  for (const email of rows) {
+    const result = evaluateEmailAgainstRule(email, rule, now, { ignoreTimeWindow: diagnostics });
+    const expired = !!(rule.timeWindowMinutes && email.receivedAt.getTime() < now.getTime() - rule.timeWindowMinutes * 60_000);
+    const limited = !expired && count >= (rule.maxItems ?? 10);
+    if (result.allowed && !expired && !limited) count++;
+    candidates.push({ email, result, expired, limited });
+    if (!diagnostics && count >= (rule.maxItems ?? 10)) break;
   }
-  return visible;
+  return { candidates, count };
+}
+
+async function visibleRows(rule: ShareRule, includeHtml = false) {
+  const { candidates } = await evaluateCandidates(rule, includeHtml);
+  return candidates.filter(c => c.result.allowed && !c.expired && !c.limited).map(c => c.email);
 }
 
 export async function getFilteredPublicEmails(

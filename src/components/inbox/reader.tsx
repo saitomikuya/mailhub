@@ -99,14 +99,6 @@ export function MessageReader({
             >
               <Star fill={view.isStarred ? "currentColor" : "none"} />
             </IconButton>
-            <IconButton
-              label="删除邮件"
-              disabled={busy || !email}
-              className="hover:!bg-red-50 hover:!text-red-700"
-              onClick={remove}
-            >
-              <Trash2 />
-            </IconButton>
             <div className="flex-1" />
             {(onPrev || onNext) && (
               <div className="mr-0.5 flex items-center">
@@ -118,9 +110,9 @@ export function MessageReader({
                 </IconButton>
               </div>
             )}
-            <Link className="btn btn-sm gap-1.5" href={"/admin/shares?fromEmailId=" + view.id}>
+            <Link aria-label="分享" className="reader-share btn btn-sm gap-1.5" href={"/admin/shares?fromEmailId=" + view.id}>
               <Share2 />
-              分享
+              <span>分享</span>
             </Link>
             <IconButton
               label={expanded ? "退出全屏阅读" : "全屏阅读"}
@@ -156,6 +148,9 @@ export function MessageReader({
                     {text ? "显示 HTML" : "显示纯文本"}
                   </button>
                 )}
+                <button className="small-reader-delete text-red-700" type="button" disabled={busy} onClick={remove}>
+                  <Trash2 />删除邮件
+                </button>
               </Menu>
             )}
           </>
@@ -310,7 +305,7 @@ export function MessageReader({
                   {email.textBody || "（无正文）"}
                 </div>
               ) : (
-                <SandboxedHtmlFrame
+                <SandboxedHtmlFrame key={email.id}
                   html={email.htmlBodySanitized}
                   textFallback={email.textBody}
                   minHeight={200}

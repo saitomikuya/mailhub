@@ -109,13 +109,10 @@ export function buildEmailPdfHtml(input: {
   cidMap?: Record<string, string>;
 }): string {
   const cidMap = input.cidMap ?? {};
-  const hasCidMap = Object.keys(cidMap).length > 0;
   const rawHtml = (input.htmlBodySanitized ?? "").trim();
 
   const bodyHtml = rawHtml
-    ? hasCidMap
-      ? sanitizeEmailHtml(rawHtml, { cidMap, blockRemoteImages: false })
-      : rawHtml
+    ? sanitizeEmailHtml(rawHtml, { cidMap, blockRemoteImages: true }).replace(/ data-blocked-src="[^"]*"/g, "")
     : `<pre style="white-space:pre-wrap;font-family:inherit;margin:0;">${escapeHtml(
         input.textBody || "(无正文内容)",
       )}</pre>`;
@@ -279,13 +276,8 @@ class PdfExporter {
         if (/^(data|about|blob):/i.test(u)) {
           return route.continue();
         }
-        if (route.request().resourceType() !== "image") {
-          return route.abort("blockedbyclient");
-        }
-        if (!(await isSafeExternalPdfRequest(u))) {
-          return route.abort("blockedbyclient");
-        }
-        return route.continue();
+        // Never fetch tracking pixels or remote resources from the server.
+        return route.abort("blockedbyclient");
       });
       const page = await context.newPage();
       await page.emulateMedia({ media: "screen" });

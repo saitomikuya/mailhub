@@ -1,6 +1,6 @@
 import type { ActionLinkConfig } from "@/db/schema";
-import { evaluateEmailAgainstRule, type EvaluatableRule } from "@/lib/rules";
-import { getRuleCandidates } from "@/lib/public-share";
+import type { EvaluatableRule } from "@/lib/rules";
+import { evaluateCandidates } from "@/lib/public-share";
 import { extractEmailData, filterActionLinks, hasCustomActionLinkFilter } from "@/lib/extractor";
 
 export async function simulateShare(
@@ -14,23 +14,18 @@ export async function simulateShare(
   const includeHtml =
     Boolean(rule.allowActionLinks && hasCustomActionLinkFilter(rule.actionLinkConfig)) ||
     Boolean(rule.customExtractRegex);
-  const rows = await getRuleCandidates(rule, includeHtml, true);
-  const now = new Date();
+  const { candidates, count } = await evaluateCandidates(rule, includeHtml, true);
   const matched = [];
   const blockedByBlacklist = [];
-  let visible = 0;
-  for (const email of rows) {
-    const result = evaluateEmailAgainstRule(email, rule, now, { ignoreTimeWindow: true });
+  for (const { email, result, expired, limited } of candidates) {
     const base = {
       id: email.id,
       subject: email.subject,
       fromAddress: email.fromAddress,
+      recipient: email.envelopeTo ?? undefined,
       receivedAt: email.receivedAt.toISOString(),
     };
     if (result.allowed) {
-      const { expired } = evaluateEmailAgainstRule(email, rule, now);
-      const limited = !expired && visible >= (rule.maxItems ?? 10);
-      if (!expired && !limited) visible++;
       const data = rule.customExtractRegex
         ? extractEmailData({
             fromAddress: email.fromAddress,
@@ -57,9 +52,9 @@ export async function simulateShare(
     matched,
     blockedByBlacklist,
     summary: {
-      scanned: rows.length,
+      scanned: candidates.length,
       matchedTotal: matched.length,
-      matchedWithinWindow: visible,
+      matchedWithinWindow: count,
       blockedTotal: blockedByBlacklist.length,
     },
   };

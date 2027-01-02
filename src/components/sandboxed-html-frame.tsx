@@ -31,10 +31,13 @@ export function SandboxedHtmlFrame({
   const mediaCleanupRef = useRef<(() => void) | null>(null);
   const [height, setHeight] = useState(minHeight);
 
+  const [allowedFor, setAllowedFor] = useState<string>();
+  const external = /<img\b[^>]*\bsrc\s*=\s*["']?https?:/i.test(html || "");
+  const allow = !!html && allowedFor === html;
   const srcDoc = useMemo(() => {
     const rawHtml = (html ?? "").trim();
     const processed = rawHtml
-      ? rawHtml
+      ? allow ? rawHtml : rawHtml.replace(/(<img\b[^>]*?\s)src=(["'])https?:[^"']*\2/gi, "$1")
       : `<pre style="white-space:pre-wrap;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;line-height:1.7;color:#1e293b;margin:0;">${escapePlainText(
           textFallback || "(无正文内容)",
         )}</pre>`;
@@ -45,7 +48,7 @@ export function SandboxedHtmlFrame({
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https: http:; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:${allow ? " https: http:" : ""}; base-uri 'none'; form-action 'none'" />
   <style>
     html { padding: 0; }
     body {
@@ -77,7 +80,7 @@ export function SandboxedHtmlFrame({
 </head>
 <body>${processed}</body>
 </html>`;
-  }, [html, textFallback]);
+  }, [html, textFallback, allow]);
 
   const fit = useCallback(() => {
     const frame = ref.current;
@@ -186,6 +189,13 @@ export function SandboxedHtmlFrame({
   void _expanded;
 
   return (
+    <>
+      {external && !allow && (
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-quiet">
+          <span>已阻止外部图片，防止追踪阅读记录</span>
+          <button type="button" className="link" onClick={() => setAllowedFor(html)}>本次显示图片</button>
+        </div>
+      )}
     <iframe
       ref={ref}
       title="邮件正文预览"
@@ -196,5 +206,6 @@ export function SandboxedHtmlFrame({
       style={{ height }}
       className={cn("w-full border-0 bg-white block", className)}
     />
+    </>
   );
 }

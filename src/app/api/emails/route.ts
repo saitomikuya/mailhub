@@ -28,7 +28,11 @@ export async function GET(request: Request) {
     if (!filters.success) return jsonError(filters.error.issues[0].message);
     const page = boundedPage(params.get("page"), 1, 1_000_000);
     const pageSize = boundedPage(params.get("pageSize"), 30, 100);
-    return NextResponse.json(await getEmailListPage(filters.data, page, pageSize));
+    return NextResponse.json(await getEmailListPage(filters.data, page, pageSize, {
+      cursor: params.get("cursor") || undefined,
+      deferCount: params.get("count") === "defer",
+      signal: request.signal,
+    }));
   } catch (err) {
     return handleApiError(err);
   }

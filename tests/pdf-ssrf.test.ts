@@ -33,7 +33,7 @@ describe("isSafeExternalPdfUrl (PDF SSRF guard)", () => {
 });
 
 describe("buildEmailPdfHtml", () => {
-  it("preserves remote image src, avoids overflow-wrap anywhere on body, and prefers envelopeTo", () => {
+  it("omits remote tracking images, avoids overflow-wrap anywhere on body, and prefers envelopeTo", () => {
     const html = buildEmailPdfHtml({
       subject: "Votre reçu Apple",
       fromName: "Apple",
@@ -43,7 +43,7 @@ describe("buildEmailPdfHtml", () => {
       receivedAt: "2026-10-08T21:46:22Z",
       htmlBodySanitized: '<table><tr><td><img src="https://cdn.apple.com/logo.png" alt="Apple"></td></tr></table>',
     });
-    expect(html).toContain('src="https://cdn.apple.com/logo.png"');
+    expect(html).not.toContain("https://cdn.apple.com/logo.png");
     expect(html).not.toContain("data-blocked-src");
     expect(html).not.toContain("overflow-wrap: anywhere");
     expect(html).toContain("receipts@moestar.org");

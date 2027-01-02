@@ -315,6 +315,18 @@ async function run() {
   await deliver(personal, "Verification code", "Your verification code is 111122.", {
     date: new Date(Date.now() - 2 * 3600000),
   })();
+  // A repeatable page boundary must preserve the full timestamp, including
+  // microseconds. Only the synthetic records are removed after the test.
+  await db.query("insert into emails(account_id,remote_id,subject,envelope_to,to_addresses,received_at) select $1,'p:'||i,'cursor-sample',case when i=1 then 'A@example.invalid' else 'ba@example.invalid' end,jsonb_build_array('a@example.invalid'::text),date_trunc('second',now())+i*interval '1 microsecond' from generate_series(1,9) i",[box]);
+  const queryPage="/api/emails?q=cursor-sample&count=defer&pageSize=3";
+  const p1=await get(queryPage), p2=await get(queryPage+"&page=2&cursor="+p1.nextCursor);
+  const p3=await get(queryPage+"&page=3&cursor="+p2.nextCursor);
+  assert.equal(new Set([...p1.emails,...p2.emails,...p3.emails].map(m=>m.id)).size,9);
+  assert.equal(p1.precise,false);
+  assert.equal(p3.hasNext,false);
+  assert.deepEqual((await get(queryPage+"&page=2&cursor="+p3.prevCursor)).emails,p2.emails);
+  assert.equal((await get("/api/emails?recipient=a%40example.invalid")).total,1);
+  await db.query("delete from emails where remote_id like 'p:%'");
   const all = await get("/api/emails?page=bad&pageSize=9999");
   assert.equal(all.page, 1);
   assert.equal(all.pageSize, 100);
@@ -323,12 +335,32 @@ async function run() {
   assert.equal((await get("/api/emails?q=%25_")).total, 2);
   assert.equal((await get("/api/emails?group=Order%20group&hasAttachments=true")).total, 1);
   assert.equal((await get("/api/emails?hasOtp=true")).total, 3);
+  // All writes bind to the exact set shown in the short-lived preview.
+  const prepare = async (body) => {
+    const { proof, affected } = await post("/api/emails/bulk", { ...body, preview: true });
+    assert(proof && affected > 0);
+    return { ...body, proof };
+  };
   const scope = { action: "markAllRead", accountId: box, q: "10%_", hasAttachments: true };
   await post("/api/emails/bulk", { ...scope, expected: 2 }, 409);
   assert.equal((await get("/api/emails")).unread, 6);
+  await post("/api/emails/bulk", { action: "delete", ids: [mail], accountId: other, preview: true }, 409);
+  const guarded = await prepare({ action: "delete", ids: [mail], accountId: box });
+  await post("/api/emails/bulk", { ...guarded, accountId: other }, 409);
+  await post("/api/emails/bulk", { ...guarded, ids: [sibling.emailId] }, 409);
+  await post("/api/emails/bulk", { ...guarded, proof: undefined }, 409);
+  await post("/api/emails/bulk", { ...guarded, action: "star" }, 409);
+  await db.query("update emails set is_read=true where id=$1", [mail]);
+  const sameCount = await prepare({ action: "markAllRead", accountId: box });
+  await db.query("update emails set is_read=not is_read where account_id=$1", [box]);
+  await post("/api/emails/bulk", sameCount, 409);
+  assert.equal((await get("/api/emails")).unread, 5);
+  await db.query("update emails set is_read=false where account_id=$1", [box]);
+  await post("/api/emails/bulk", guarded, 409);
+  assert.equal((await get("/api/emails")).unread, 6);
   const live = await listen("owner");
   try {
-    assert.equal((await post("/api/emails/bulk", { ...scope, expected: 1 })).affected, 1);
+    assert.equal((await post("/api/emails/bulk", await prepare({ ...scope, expected: 1 }))).affected, 1);
     await live.until("revalidate");
     await patch("/api/emails/" + mail, { isStarred: true });
     await live.until("revalidate");
@@ -339,8 +371,8 @@ async function run() {
   assert.equal((await get("/api/emails")).unread, 5);
   await post("/api/emails/bulk", { action: "markAllRead", unrecognized: true }, 400);
   for (const action of ["star", "unstar", "markRead", "markUnread"]) {
-    const res = await post("/api/emails/bulk", { action, ids: [mail, mail, otp.emailId] });
-    assert.equal(res.affected, 2);
+    const res = await post("/api/emails/bulk", await prepare({ action, ids: [mail, mail, otp.emailId] }));
+    assert.equal(res.affected, action === "star" || action === "markRead" ? 1 : 2);
     assert.equal(res.queued, 0);
   }
   const detail = (await get("/api/emails/" + mail)).email;
@@ -353,6 +385,20 @@ async function run() {
   assert((await call("/api/emails/" + mail + "/eml", { binary: true })).includes("confidential body"));
   console.log("✓ MIME ingestion, deduplication, attachments, literal search, atomic filtered updates");
 
+  const domain = (await post("/api/accounts", {provider:"cloudflare_domain",domain:"mail.example.invalid"},201)).account.id;
+  const restricted = { name:"Scoped sample", mode:"OTP", accountIds:[domain], allowRawBody:false };
+  await post("/api/shares", restricted, 400);
+  await db.query("insert into emails(account_id,remote_id,subject,envelope_to,to_addresses,received_at) select $1,'domain:'||i,'receipt '||i,case when i=210 then 'one@mail.example.invalid' else 'two@mail.example.invalid' end,jsonb_build_array('one@mail.example.invalid'::text),now()-interval '1 second'*i from generate_series(1,210) i",[domain]);
+  const precise = { ...restricted, whitelistConfig:{recipientScope:"envelope",recipientEmails:["one@mail.example.invalid"]} };
+  const previewed = await post("/api/shares/test",precise);
+  const narrow = (await post("/api/shares",precise,201)).rule;
+  const feed = await call("/api/public/"+narrow.token+"?summary=1",{as:"visitor"});
+  assert.equal(previewed.matched.length,1);
+  assert.equal(feed.emails[0].subject,"receipt 210");
+  assert.deepEqual(previewed.matched.map(m=>m.id),feed.emails.map(m=>m.id));
+  await patch("/api/shares/"+narrow.id,{whitelistConfig:{}},400);
+  await remove("/api/shares/"+narrow.id);
+  await remove("/api/accounts/"+domain);
   const protectedRule = {
     mode: "OTP",
     name: "Temporary",
@@ -367,7 +413,7 @@ async function run() {
   };
   const simulation = await post("/api/shares/test", protectedRule);
   assert.deepEqual(simulation.summary, {
-    scanned: 4,
+    scanned: 3,
     matchedTotal: 2,
     matchedWithinWindow: 1,
     blockedTotal: 1,
@@ -487,6 +533,9 @@ async function run() {
   assert.equal(loop.subject, "Loopback mailbox");
   const pending = async () => checkDb("select * from email_flag_jobs where email_id=$1", [loop.id]);
   const flagPath = "/api/emails/" + loop.id;
+  const unchanged = await patch(flagPath, { isStarred: false });
+  assert.equal(unchanged.queued, 0);
+  assert.equal((await pending()).length, 0);
   await patch(flagPath, { isRead: true });
   const oldJob = (await pending())[0];
   await patch(flagPath, { isStarred: true });

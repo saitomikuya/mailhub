@@ -28,6 +28,7 @@ export interface Mailboxes {
 }
 
 export interface Message {
+  revision: string;
   id: string;
   accountId: string;
   accountEmail: string;
@@ -62,6 +63,10 @@ export type MessagePage = {
   unread: number;
   page: number;
   pageSize: number;
+  precise?: boolean;
+  hasNext?: boolean;
+  nextCursor?: string;
+  prevCursor?: string;
 };
 
 export function shortTime(date: string) {

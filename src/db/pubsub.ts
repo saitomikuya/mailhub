@@ -14,6 +14,7 @@ export interface NewEmailEvent {
   emailId: string;
   accountId: string;
   receivedAt: string;
+  delivery?: string;
 }
 
 export interface SyncRequestEvent {

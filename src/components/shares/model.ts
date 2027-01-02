@@ -19,10 +19,11 @@ export type Shares = { rules: Rule[]; presets: ShareRulePreset[]; appBaseUrl: st
 export type SourceMail = Pick<
   Message,
   "id" | "subject" | "accountId" | "accountEmail" | "fromAddress" | "fromName" | "extractedData"
->;
+> & { envelopeTo?: string | null; accountProvider?: string };
 export type EditorSource = { preset?: ShareRulePreset; rule?: Rule; source?: SourceMail };
 export type Candidate = {
   id: string;
+  recipient?: string;
   fromAddress: string;
   subject: string;
   receivedAt: string;
@@ -104,6 +105,7 @@ export function initialDraft({ rule, preset, source }: EditorSource, boxes: Box[
     single: !!singleId,
     senders: list([...(wl?.senderDomains || []), ...(wl?.senderEmails || [])]),
     recipientEmails: list(wl?.recipientEmails),
+    recipientScope: (wl?.recipientScope ?? (rule ? "legacy" : "envelope")) as NonNullable<WhitelistConfig["recipientScope"]> | "legacy",
     subjectKeywords: list(wl?.subjectKeywords),
     subjectRegex: wl?.subjectRegex || "",
     bodyKeywords: list(wl?.bodyKeywords),
@@ -130,9 +132,7 @@ export function initialDraft({ rule, preset, source }: EditorSource, boxes: Box[
     customExtractRegex: rule?.customExtractRegex || "",
     expiresAt: rule?.expiresAt
       ? localDate(rule.expiresAt)
-      : singleId && !rule
-        ? localDate(Date.now() + 86400000)
-        : "",
+      : rule ? "" : localDate(Date.now() + (singleId ? 1 : 7) * 86400000),
     locked: !!rule?.hasPasscode,
     passcode: "",
   };
@@ -145,7 +145,8 @@ export function scopeFor(d: Draft, sourceId?: string) {
     senderDomains: senders
       .filter((x) => !x.includes("@") || x.startsWith("@"))
       .map((x) => x.replace(/^@/, "")),
-    recipientEmails: values(d.recipientEmails).map((x) => x.toLowerCase()),
+    recipientEmails: d.recipientScope === "domain" ? [] : values(d.recipientEmails).map((x) => x.toLowerCase()),
+    recipientScope: d.recipientScope === "legacy" || (d.recipientScope !== "domain" && !d.recipientEmails.trim()) ? undefined : d.recipientScope,
     subjectKeywords: values(d.subjectKeywords),
     bodyKeywords: values(d.bodyKeywords),
     subjectRegex: d.subjectRegex.trim() || undefined,

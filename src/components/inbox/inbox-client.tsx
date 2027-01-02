@@ -37,14 +37,14 @@ import type {
   MessagePage,
   FilterMode,
 } from "@/components/inbox/model";
-import { messageOf, prefetchResource, requestJson, sendJson, useDebouncedText, useResource } from "@/lib/client";
+import { messageOf, prefetchResource, invalidateResources, sendJson, useDebouncedText, useResource } from "@/lib/client";
 import { isCloudflareDomainProvider, isSyncableProvider } from "@/lib/mail/providers";
 import { cn } from "@/lib/utils";
 import type { EmailFilters } from "@/lib/email-filters";
 import "@/app/admin/inbox.css";
 
 const PAGE_SIZE = 30;
-const DETAIL_CACHE_LIMIT = 30;
+
 const ACCOUNTS_PATH = "/api/accounts?inbox=1";
 
 const shortcuts = [
@@ -56,16 +56,18 @@ const shortcuts = [
   ["Esc", "返回列表"],
   ["?", "快捷键"],
 ];
+type RowFlags = Pick<FullMessage,"isRead" | "isStarred" | "revision">;
 type Confirmation = {
   title: string;
   description: string;
   ids: string[];
-  action: "delete" | "markAllRead";
-  scope?: EmailFilters;
-  expected?: number;
+  action: BulkAction;
+  key: string;
+  list?: MessagePage;
+  body: object;
 };
 
-type InboxAccountsResponse = { accounts: Mailbox[] };
+type InboxAccountsResponse = { accounts: Mailbox[]; unread?: number };
 
 export function AdminInboxClient({
   initialAccounts,
@@ -95,45 +97,8 @@ export function AdminInboxClient({
   const [bulkBusy, setBulkBusy] = useState(false);
   const searchEl = useRef<HTMLInputElement>(null);
   const listEl = useRef<HTMLDivElement>(null);
-  const detailCacheRef = useRef<Map<string, FullMessage>>(new Map());
-  const prefetchRef = useRef<Map<string, Promise<FullMessage | undefined>>>(new Map());
-  const inflightFlagRef = useRef(new Set<string>());
-  const cacheSeededRef = useRef(false);
-
-  if (!cacheSeededRef.current && initialDetail) {
-    cacheSeededRef.current = true;
-    detailCacheRef.current.set(initialDetail.id, initialDetail);
-  }
-
-  const putDetailCache = useCallback((email: FullMessage) => {
-    const cache = detailCacheRef.current;
-    if (cache.has(email.id)) cache.delete(email.id);
-    cache.set(email.id, email);
-    while (cache.size > DETAIL_CACHE_LIMIT) {
-      const oldest = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
-    }
-  }, []);
-
-  const prefetchEmail = useCallback(
-    (emailId: string) => {
-      if (!emailId || detailCacheRef.current.has(emailId) || prefetchRef.current.has(emailId)) return;
-      const promise = requestJson<{ email: FullMessage }>(
-        "/api/emails/" + encodeURIComponent(emailId),
-      )
-        .then(({ email }) => {
-          putDetailCache(email);
-          return email;
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          prefetchRef.current.delete(emailId);
-        });
-      prefetchRef.current.set(emailId, promise);
-    },
-    [putDetailCache],
-  );
+  const [cursor, setCursor] = useState<{ filter: string; page: number; value?: string }>();
+  const [countFor, setCountFor] = useState("");
 
   const accountId = params.get("accountId") || "";
   const id = params.get("mail") || "";
@@ -153,10 +118,13 @@ export function AdminInboxClient({
   };
   const qs = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
   for (const [key, value] of Object.entries(filters)) qs.set(key, String(value));
+  const filterKey = JSON.stringify(filters);
+  if (cursor?.filter === filterKey && cursor.page === page && cursor.value) qs.set("cursor", cursor.value);
+  if (query && countFor !== filterKey) qs.set("count", "defer");
   const listKey = qs.toString();
   const listPath = "/api/emails?" + listKey;
   const detailPath = id ? "/api/emails/" + encodeURIComponent(id) : null;
-  const cachedDetail = id ? detailCacheRef.current.get(id) : undefined;
+
 
   const list = useResource<MessagePage>(
     listPath,
@@ -165,22 +133,27 @@ export function AdminInboxClient({
   );
   const detail = useResource<{ email: FullMessage }>(
     detailPath,
-    detailPath && cachedDetail ? { key: detailPath, value: { email: cachedDetail } } : undefined,
+    detailPath && initialDetail?.id === id ? { key: detailPath, value: { email: initialDetail } } : undefined,
   );
   const recipientSuggestions = useResource<{ recipients: string[] }>(
     isCfDomain && activeBox ? "/api/accounts/" + encodeURIComponent(activeBox.id) + "/recipients" : null,
   );
 
-  useEffect(() => {
-    if (detail.data?.email) {
-      putDetailCache(detail.data.email);
-    }
-  }, [detail.data?.email, putDetailCache]);
-
   const items = list.data?.emails || [];
   const total = list.data?.total || 0;
   const count = list.data?.unread || 0;
-  const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const precise = list.data?.precise !== false;
+  const maxPage = precise ? Math.max(1, Math.ceil(total / PAGE_SIZE)) :
+    page + (list.data?.hasNext ? 1 : 0);
+  function turnPage(next: number) {
+    if (locked || next < 1 || next > maxPage) return;
+    if (id) setView(accountId, "");
+    const value = next === page + 1 ? list.data?.nextCursor :
+      next === page - 1 ? list.data?.prevCursor : undefined;
+    setCursor({filter:filterKey, page:next,value});
+    setSelected([]);
+    setPage(next);
+  }
   const emptyMailbox =
     !list.loading &&
     !list.switching &&
@@ -191,12 +164,6 @@ export function AdminInboxClient({
     mode === "all" &&
     Boolean(activeBox);
 
-  useEffect(() => {
-    if (!list.data || list.switching || page >= maxPage) return;
-    const nextQs = new URLSearchParams(qs);
-    nextQs.set("page", String(page + 1));
-    prefetchResource<MessagePage>("/api/emails?" + nextQs.toString());
-  }, [list.data, list.switching, page, maxPage, listKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const inError =
     activeBox?.status === "error"
       ? activeBox
@@ -204,13 +171,15 @@ export function AdminInboxClient({
         ? mailboxes.find((a) => a.status === "error")
         : null;
   const reload = useCallback(() => {
+    invalidateResources("/api/emails");
+    invalidateResources("/api/accounts");
     void list.reload();
     void accounts.reload();
   }, [list.reload, accounts.reload]);
   const connected = useMailEvents((revalidate) => {
     reload();
     if (revalidate) {
-      detailCacheRef.current.clear();
+      setConfirm(null);
       if (id) void detail.reload();
     }
   });
@@ -236,6 +205,7 @@ export function AdminInboxClient({
     setView(box, "");
     setPage(1);
     setMode(nextMode);
+    setCursor(undefined);
     if (box !== accountId) setRecipient("");
     setSelected([]);
     setShowFolders(false);
@@ -250,7 +220,7 @@ export function AdminInboxClient({
     listEl.current?.scrollTo(0, 0);
   }, [listKey]);
   useEffect(() => {
-    if (list.data && page > maxPage) setPage(maxPage);
+    if (list.data && !list.switching && page > maxPage) setPage(maxPage);
   }, [list.data, page, maxPage]);
   useEffect(() => {
     if (!id) {
@@ -266,219 +236,184 @@ export function AdminInboxClient({
   }, [list.data]);
   const allChecked = items.length > 0 && selected.length === items.length;
 
-  const change = useCallback(
-    async (mailId: string, patch: FlagPatch) => {
-      if (inflightFlagRef.current.has(mailId)) return;
-      const listItem = list.data?.emails.find((m) => m.id === mailId);
-      const cachedItem = detailCacheRef.current.get(mailId);
-      const beforeIsRead = listItem?.isRead ?? cachedItem?.isRead;
-      const beforeIsStarred = listItem?.isStarred ?? cachedItem?.isStarred;
-      const targetAccountId = listItem?.accountId ?? cachedItem?.accountId;
-      const rollbackPatch: FlagPatch = {};
-      if (patch.isRead !== undefined && beforeIsRead !== undefined) rollbackPatch.isRead = beforeIsRead;
-      if (patch.isStarred !== undefined && beforeIsStarred !== undefined) {
-        rollbackPatch.isStarred = beforeIsStarred;
-      }
+  // Retain the reading order when an automatic read removes an item from
+  // the unread filter. New list arrivals must not move the user's cursor.
+  const readingOrder = useRef<{ key: string; ids: string[] }>({ key: "", ids: [] });
+  const mail = detail.data?.email;
+  const preview = items.find(m => m.id === id);
+  if (!id || readingOrder.current.key !== filterKey ||
+      (!readingOrder.current.ids.includes(id) && preview)) {
+    readingOrder.current = { key: filterKey, ids: items.map(m => m.id) };
+  }
+  const order = readingOrder.current.ids;
+  const currentIdx = id ? order.indexOf(id) : -1;
+  const previousId = order[currentIdx - 1];
+  const nextId = currentIdx < 0 ? undefined : order[currentIdx + 1];
 
-      const applyLocal = (nextPatch: FlagPatch, prevReadVal: boolean | undefined) => {
-        const diff =
-          nextPatch.isRead === undefined || prevReadVal === undefined || nextPatch.isRead === prevReadVal
-            ? 0
-            : nextPatch.isRead
-              ? -1
-              : 1;
-        const cached = detailCacheRef.current.get(mailId);
-        if (cached) detailCacheRef.current.set(mailId, { ...cached, ...nextPatch });
-        list.update((prev) => {
-          const before = prev.emails.find((m) => m.id === mailId);
-          if (!before) return prev;
-          const rowDiff =
-            nextPatch.isRead === undefined || nextPatch.isRead === before.isRead
-              ? 0
-              : nextPatch.isRead
-                ? -1
-                : 1;
-          return {
-            ...prev,
-            unread: Math.max(0, prev.unread + rowDiff),
-            emails: prev.emails.map((m) => (m.id === mailId ? { ...m, ...nextPatch } : m)),
-          };
-        });
-        detail.update((prev) =>
-          prev.email.id === mailId ? { email: { ...prev.email, ...nextPatch } } : prev,
-        );
-        if (diff !== 0 && targetAccountId) {
-          accounts.update((prev) => ({
-            accounts: prev.accounts.map((a) =>
-              a.id === targetAccountId ? { ...a, unreadCount: Math.max(0, a.unreadCount + diff) } : a,
-            ),
-          }));
-        }
-      };
+  // Keep one writer per message. Edits while a request is in flight update
+  // the optimistic view immediately and merge into the next write.
+  const writers = useRef(new Map<string, {
+    pending: FlagPatch; saved: RowFlags; visible: RowFlags; accountId: string;
+  }>());
+  const [writing, setWriting] = useState(false);
+  const savingBulk = useRef(false);
+  const scopeKey = JSON.stringify([listKey, search.trim(), recipient.trim(), id]);
+  const activeScope = useRef(scopeKey);
+  activeScope.current = scopeKey;
+  const stale = Boolean(!list.data || list.loading || list.switching || list.error ||
+    query !== search.trim() || recipient.trim() !== recipientQuery ||
+    (accountId && !activeBox));
+  const locked = stale || bulkBusy;
+  const batchLocked = locked || writing || list.refreshing;
+  const activeList = useRef(list.data);
+  activeList.current = list.data;
 
-      // Optimistic update for instant 0ms feedback.
-      applyLocal(patch, beforeIsRead);
-      inflightFlagRef.current.add(mailId);
-      try {
-        await sendJson("/api/emails/" + mailId, patch, "PATCH");
-        if (patch.isRead !== undefined && !targetAccountId) {
-          void accounts.reload();
+  useEffect(() => {
+    setConfirm(null);
+    setSelected([]);
+  }, [scopeKey]);
+  useEffect(() => {
+    if (confirm && (confirm.key !== scopeKey || confirm.list !== list.data || stale)) {
+      setConfirm(null);
+    }
+  }, [confirm, scopeKey, list.data, stale]);
+
+  async function change(mailId: string, patch: FlagPatch) {
+    if (savingBulk.current || stale) return;
+    const row = items.find(m => m.id === mailId) ?? (mail?.id === mailId ? mail : undefined);
+    if (!row) return;
+    const running = writers.current.get(mailId);
+    const flags = { isRead: row.isRead, isStarred: row.isStarred, revision: row.revision };
+    const task = running ?? { pending: {}, saved: flags, visible: flags, accountId: row.accountId };
+    const paint = (next: RowFlags) => {
+      const diff = Number(task.visible.isRead) - Number(next.isRead);
+      task.visible = next;
+      list.update(prev => {
+        const before = prev.emails.find(m => m.id === mailId);
+        if (!before) return prev;
+        return { ...prev, unread: Math.max(0, prev.unread + Number(before.isRead) - Number(next.isRead)),
+          emails: prev.emails.map(m => m.id === mailId ? { ...m, ...next } : m) };
+      });
+      detail.update(prev => prev.email.id === mailId ? { email: { ...prev.email, ...next } } : prev);
+      if (diff) accounts.update(prev => ({ ...prev,
+        unread: Math.max(0, (prev.unread ?? 0) + diff),
+        accounts: prev.accounts.map(a => a.id !== task.accountId ? a :
+          { ...a, unreadCount: Math.max(0, a.unreadCount + diff) }),
+      }));
+    };
+    Object.assign(task.pending, patch);
+    paint({ ...task.visible, ...patch });
+    if (running) return;
+    writers.current.set(mailId, task);
+    setWriting(true);
+    let failed = false;
+    try {
+      while (Object.keys(task.pending).length) {
+        const update = task.pending;
+        task.pending = {};
+        try {
+          const result = await sendJson<{ revisions?: { revision: string }[] }>(
+            "/api/emails/" + mailId, update, "PATCH");
+          task.saved = { ...task.saved, ...update,
+            revision: result.revisions?.[0]?.revision ?? task.saved.revision };
+        } catch (e) {
+          failed = true;
+          toast.error(messageOf(e));
         }
-        if (
-          (patch.isRead !== undefined && mode === "unreadOnly") ||
-          (patch.isStarred !== undefined && mode === "starredOnly") ||
-          list.refreshing
-        ) {
-          void list.reload();
-        }
-      } catch (e) {
-        if (Object.keys(rollbackPatch).length > 0) {
-          applyLocal(rollbackPatch, patch.isRead ?? beforeIsRead);
-        } else {
-          void reload();
-        }
-        toast.error(messageOf(e));
-      } finally {
-        inflightFlagRef.current.delete(mailId);
+        paint({ ...task.saved, ...task.pending });
       }
-    },
-    [
-      accounts.reload,
-      accounts.update,
-      detail.update,
-      list.data?.emails,
-      list.reload,
-      list.update,
-      list.refreshing,
-      mode,
-      reload,
-      toast,
-    ],
-  );
+    } finally {
+      writers.current.delete(mailId);
+      if (!writers.current.size) {
+        setWriting(false);
+        if (failed || mode === "unreadOnly" || mode === "starredOnly" ||
+            list.refreshing || activeScope.current !== scopeKey) reload();
+        if (failed) void detail.reload();
+      }
+    }
+  }
+
   const autoRead = useRef("");
-  const mail = detail.data?.email ?? cachedDetail;
-  const preview = items.find((m) => m.id === id);
-  const currentIdx = id ? items.findIndex((m) => m.id === id) : -1;
-  const prevItem = currentIdx > 0 ? items[currentIdx - 1] : undefined;
-  const nextItem = currentIdx >= 0 && currentIdx < items.length - 1 ? items[currentIdx + 1] : undefined;
   useEffect(() => {
     if (!id) autoRead.current = "";
-    if (mail?.id === id && autoRead.current !== id) {
+    if (!locked && mail?.id === id && autoRead.current !== id) {
       autoRead.current = id;
       if (!mail.isRead) void change(id, { isRead: true });
     }
-  }, [mail, id, change]);
+  });
 
-  async function bulk(action: BulkAction, ids = selected, scope?: EmailFilters, expected?: number) {
-    if (bulkBusy) return;
-    const isOptimisticFlag =
-      action === "markRead" || action === "markUnread" || action === "star" || action === "unstar";
-    const snapshotList = list.data;
-    const snapshotAccounts = accounts.data;
-    const targetIds = new Set(ids);
-
-    if (isOptimisticFlag && ids.length > 0) {
-      const optPatch: FlagPatch =
-        action === "markRead"
-          ? { isRead: true }
-          : action === "markUnread"
-            ? { isRead: false }
-            : action === "star"
-              ? { isStarred: true }
-              : { isStarred: false };
-      const deltas = new Map<string, number>();
-      let totalDiff = 0;
-      if (optPatch.isRead !== undefined) {
-        for (const m of list.data?.emails ?? []) {
-          if (!targetIds.has(m.id) || m.isRead === optPatch.isRead) continue;
-          const d = optPatch.isRead ? -1 : 1;
-          totalDiff += d;
-          deltas.set(m.accountId, (deltas.get(m.accountId) ?? 0) + d);
-        }
-      }
-      list.update((prev) => ({
-        ...prev,
-        unread: Math.max(0, prev.unread + totalDiff),
-        emails: prev.emails.map((m) => (targetIds.has(m.id) ? { ...m, ...optPatch } : m)),
-      }));
-      if (deltas.size > 0) {
-        accounts.update((prev) => ({
-          accounts: prev.accounts.map((a) => {
-            const d = deltas.get(a.id);
-            return d ? { ...a, unreadCount: Math.max(0, a.unreadCount + d) } : a;
-          }),
-        }));
-      }
-      for (const mid of ids) {
-        const c = detailCacheRef.current.get(mid);
-        if (c) detailCacheRef.current.set(mid, { ...c, ...optPatch });
-      }
-      if (id && targetIds.has(id)) {
-        detail.update((prev) =>
-          targetIds.has(prev.email.id) ? { email: { ...prev.email, ...optPatch } } : prev,
-        );
-      }
-      setSelected([]);
+  async function commit(plan: Confirmation) {
+    if (savingBulk.current || writers.current.size || stale ||
+        plan.key !== activeScope.current || plan.list !== activeList.current) {
+      setConfirm(null);
+      return;
     }
-
     setBulkBusy(true);
+    savingBulk.current = true;
+    const { action, ids } = plan;
     try {
-      const res = await sendJson<{ affected: number }>(
-        "/api/emails/bulk",
-        action === "markAllRead" ? { action, ...scope, expected } : { action, ids },
-      );
-      if (action === "markAllRead") {
-        detailCacheRef.current.clear();
-      } else {
-        for (const removedId of ids) detailCacheRef.current.delete(removedId);
+      const res = await sendJson<{ affected: number; queued: number }>("/api/emails/bulk", plan.body);
+      if (activeScope.current === plan.key) {
+        if (action === "delete" && ids.includes(id)) setView(accountId, "");
+        else if (id && (ids.includes(id) || action === "markAllRead")) void detail.reload();
+        setSelected([]);
       }
-      if (action === "delete" && ids.includes(id)) setView(accountId, "");
-      else if (mail && (ids.includes(id) || action === "markAllRead")) void detail.reload();
-      toast.success(
-        action === "delete"
-          ? `已删除 ${res.affected} 封邮件`
-          : action === "markAllRead"
-            ? `已将 ${res.affected} 封邮件标为已读`
-            : `已更新 ${res.affected} 封邮件`,
-      );
-      setSelected([]);
+      const title = action === "delete" ? "已移除" : action === "markAllRead" ? "已标为已读" : "已更新";
+      toast.success(!res.affected ? "所选邮件已是该状态" :
+        title + " " + res.affected + " 封" + (res.queued ? " · " + res.queued + " 封等待写回" : " · 仅本地"));
     } catch (e) {
-      if (isOptimisticFlag && snapshotList) list.update(() => snapshotList);
-      if (isOptimisticFlag && snapshotAccounts) accounts.update(() => snapshotAccounts);
       toast.error(messageOf(e));
+      if (id) void detail.reload();
     } finally {
       setBulkBusy(false);
+      savingBulk.current = false;
       setConfirm(null);
       reload();
     }
   }
-  function remove(ids: string[]) {
-    setConfirm({
-      title: ids.length === 1 ? "删除这封邮件？" : `删除 ${ids.length} 封邮件？`,
-      description: "邮件会从 MailHub 移除。启用同步的直连邮箱也将尝试移入回收站。",
-      ids,
-      action: "delete",
-    });
+
+  async function bulk(action: BulkAction, ids = selected, fromReader = false) {
+    if (batchLocked || writers.current.size || savingBulk.current) return;
+    const all = action === "markAllRead";
+    const rows = fromReader && mail ? [mail] : items.filter(m => ids.includes(m.id));
+    if (!all && (!ids.length || rows.length !== ids.length)) return;
+    const scope = fromReader ? { accountId: rows[0].accountId } : filters;
+    const body = all
+      ? { action, ...scope, expected: list.data?.precise === false ? undefined : count }
+      : { action, ...scope, ids: rows.map(m => m.id), revisions: rows.map(m => m.revision) };
+    const description = fromReader ? rows[0].accountEmail + " · " + (rows[0].subject || "无主题") :
+      [activeBox?.email || "所有邮箱", folders.find(f => f.id === mode)?.label,
+       isCfDomain && recipientQuery && "投递至 " + recipientQuery, query && "搜索「" + query + "」",
+       all ? "所有分页" : "仅当前页选中项"].filter(Boolean).join(" · ");
+    const current = list.data;
+    savingBulk.current = true;
+    setBulkBusy(true);
+    let result: { proof: string; remote: number; affected: number };
+    try {
+      result = await sendJson("/api/emails/bulk", { ...body, preview: true });
+    } catch (e) {
+      toast.error(messageOf(e));
+      reload();
+      if (id) void detail.reload();
+      return;
+    } finally {
+      savingBulk.current = false;
+      setBulkBusy(false);
+    }
+    if (scopeKey !== activeScope.current || current !== activeList.current) return;
+    const plan = {
+      key: scopeKey, list: current, action, ids, body: { ...body, proof: result.proof },
+      title: all ? "将 " + result.affected + " 封邮件标为已读？" : "删除 " + result.affected + " 封邮件？",
+      description: description + "\n" + (all ? "仅更新 MailHub，原邮箱保持不变。" :
+        result.remote ? "从 MailHub 移除，其中 " + result.remote + " 封将尝试移入原邮箱回收站。" :
+        "仅从 MailHub 移除，无法在这里撤销。"),
+    };
+    if (all || action === "delete") setConfirm(plan);
+    else await commit(plan);
   }
-  function markAll() {
-    const box = activeBox?.email || "所有邮箱";
-    const scope = [
-      box,
-      folders.find((f) => f.id === mode)?.label,
-      isCfDomain && recipientQuery && "收件地址「" + recipientQuery + "」",
-      query && "搜索「" + query + "」",
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    setConfirm({
-      title: `将 ${count} 封邮件标为已读？`,
-      description: scope + "\n仅更改 MailHub 中符合条件的未读邮件，包括其他分页。",
-      ids: [],
-      action: "markAllRead",
-      scope: filters,
-      expected: count,
-    });
-  }
+  function markAll() { void bulk("markAllRead", []); }
+  function remove(ids: string[], reader = false) { void bulk("delete", ids, reader); }
+
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -490,6 +425,7 @@ export function AdminInboxClient({
         document.querySelector("dialog[open],.floating-menu")
       )
         return;
+      if (locked && !["Escape", "r", "/"].includes(e.key)) return;
       const target = e.target as HTMLElement;
       if (target.closest("input,textarea,select,[contenteditable=true]")) return;
       if (e.key === "/") {
@@ -592,7 +528,8 @@ export function AdminInboxClient({
                 <MenuIcon />
               </IconButton>
               <h1>{folderName}</h1>
-              <span className="count-label tabular-nums">{list.loading ? "…" : total}</span>
+              {precise ? <span className="count-label tabular-nums">{list.loading ? "…" : total}</span>
+                : <button className="count-label tabular-nums" title="统计全部结果" aria-label="统计全部结果" onClick={() => setCountFor(filterKey)}>{total}+</button>}
               {activeBox && (
                 <button
                   className="account-chip"
@@ -644,12 +581,12 @@ export function AdminInboxClient({
             </div>
             <button
               className="btn sync-button"
-              title={canSync ? "从邮箱获取新邮件" : "刷新列表"}
-              disabled={!!syncing}
-              onClick={() => (canSync ? void sync(accountId || undefined) : reload())}
+              title="刷新列表"
+              disabled={list.refreshing || list.loading}
+              onClick={reload}
             >
-              <RefreshCw className={cn(!!syncing && "animate-spin")} />
-              <span>{syncing ? "同步中" : canSync ? "同步邮件" : "刷新"}</span>
+              <RefreshCw className={cn(list.refreshing && "animate-spin")} />
+              <span>刷新列表</span>
             </button>
           </div>
           <div className="quick-folders">
@@ -674,7 +611,7 @@ export function AdminInboxClient({
                   }}
                   maxLength={254}
                   aria-label="按收件地址筛选"
-                  placeholder={"按收件地址筛选，如 netflix@" + (activeBox?.displayName || "domain.com")}
+                  placeholder="输入完整投递地址"
                   className="control h-8 min-h-0 bg-white pr-7 text-xs"
                 />
                 {recipient && (
@@ -757,28 +694,28 @@ export function AdminInboxClient({
                     if (node) node.indeterminate = !!selected.length && !allChecked;
                   }}
                   onChange={(e) => setSelected(e.target.checked ? items.map((m) => m.id) : [])}
-                  disabled={!items.length || bulkBusy}
+                  disabled={!items.length || batchLocked}
                 />
                 <span>{selected.length ? "已选 " + selected.length : "选择本页"}</span>
               </label>
               {selected.length > 0 ? (
                 <div className="flex items-center gap-0.5">
-                  <IconButton label="标为已读" onClick={() => void bulk("markRead")} disabled={bulkBusy}>
+                  <IconButton label="标为已读" onClick={() => void bulk("markRead")} disabled={batchLocked}>
                     <MailOpen />
                   </IconButton>
-                  <IconButton label="标为未读" onClick={() => void bulk("markUnread")} disabled={bulkBusy}>
+                  <IconButton label="标为未读" onClick={() => void bulk("markUnread")} disabled={batchLocked}>
                     <Mail />
                   </IconButton>
-                  <IconButton label="添加星标" onClick={() => void bulk("star")} disabled={bulkBusy}>
+                  <IconButton label="添加星标" onClick={() => void bulk("star")} disabled={batchLocked}>
                     <Star />
                   </IconButton>
-                  <IconButton label="取消星标" onClick={() => void bulk("unstar")} disabled={bulkBusy}>
+                  <IconButton label="取消星标" onClick={() => void bulk("unstar")} disabled={batchLocked}>
                     <StarOff />
                   </IconButton>
                   <IconButton
                     label="删除所选邮件"
                     onClick={() => remove(selected)}
-                    disabled={bulkBusy}
+                    disabled={batchLocked}
                     className="text-red-600"
                   >
                     <Trash2 />
@@ -789,20 +726,23 @@ export function AdminInboxClient({
                 </div>
               ) : (
                 <>
-                  {count > 0 && !list.error && query === search.trim() && (
+                  {count > 0 && !list.error && (
                     <button
                       type="button"
-                      className="btn btn-plain btn-sm px-2 text-quiet hover:text-accent"
-                      onClick={markAll}
+                      className="mark-all btn btn-plain btn-sm px-2 text-quiet hover:text-accent"
+                      disabled={batchLocked} onClick={markAll}
                     >
                       <CheckCheck />
                       <span>全部已读</span>
                     </button>
                   )}
                   <Menu label="列表操作" align="left">
-                    <button disabled={!count || !!list.error || query !== search.trim()} onClick={markAll}>
+                    {canSync && <button disabled={!!syncing || stale} onClick={() => void sync(accountId || undefined)}>
+                      <RefreshCw />{accountId ? "同步此邮箱" : "同步全部邮箱"}
+                    </button>}
+                    <button disabled={batchLocked || (!count && precise)} onClick={markAll}>
                       <CheckCheck />
-                      全部标为已读
+                      将筛选结果标为已读
                     </button>
                     <button onClick={() => setShowKeys(true)}>
                       <Keyboard />
@@ -810,29 +750,29 @@ export function AdminInboxClient({
                     </button>
                   </Menu>
                   <div className="pager">
+                    {precise && maxPage > 1 && <form className="jump-page" onSubmit={e=>{
+                      e.preventDefault();
+                      const form=e.currentTarget; const n=Number(new FormData(form).get("page"));
+                      if(Number.isSafeInteger(n) && n>0 && n<=maxPage)turnPage(n);
+                      form.reset();
+                    }}><input name="page" className="control text-center" aria-label="跳转到页码" type="number" min="1" max={maxPage} placeholder={String(page)} /></form>}
                     {list.refreshing && !list.loading && <Spinner className="size-3.5 text-accent" />}
                     <span>
                       {total
-                        ? `${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} / ${total}`
+                        ? `${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} / ${total}${precise ? "" : "+"}`
                         : ""}
                     </span>
                     <IconButton
                       label="上一页"
-                      disabled={page <= 1 || list.loading}
-                      onClick={() => {
-                        if (id) setView(accountId, "");
-                        setPage(page - 1);
-                      }}
+                      disabled={page <= 1 || locked}
+                      onClick={() => turnPage(page - 1)}
                     >
                       <ChevronLeft />
                     </IconButton>
                     <IconButton
                       label="下一页"
-                      disabled={page >= maxPage || list.loading}
-                      onClick={() => {
-                        if (id) setView(accountId, "");
-                        setPage(page + 1);
-                      }}
+                      disabled={page >= maxPage || locked}
+                      onClick={() => turnPage(page + 1)}
                     >
                       <ChevronRight />
                     </IconButton>
@@ -848,7 +788,7 @@ export function AdminInboxClient({
               list.switching && "opacity-60",
             )}
             ref={listEl}
-            aria-busy={list.loading || list.switching}
+            inert={locked || undefined} aria-busy={locked}
           >
             {list.loading ? (
               <SkeletonRows rows={8} avatar className="[&>div]:px-[var(--gutter)]" />
@@ -891,14 +831,14 @@ export function AdminInboxClient({
                   active={id === item.id}
                   checked={selected.includes(item.id)}
                   selecting={!!selected.length}
-                  disabled={bulkBusy}
+                  disabled={locked}
                   onSelect={() =>
                     setSelected((prev) =>
                       prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id],
                     )
                   }
                   onOpen={() => open(item.id)}
-                  onPrefetch={() => prefetchEmail(item.id)}
+                  onPrefetch={() => prefetchResource("/api/emails/" + item.id)}
                   onStar={() => void change(item.id, { isStarred: !item.isStarred })}
                 />
               ))
@@ -915,11 +855,11 @@ export function AdminInboxClient({
           close={close}
           expanded={expanded}
           setExpanded={setExpanded}
-          busy={bulkBusy}
+          busy={locked}
           change={(patch) => void change(id, patch)}
-          remove={() => remove([id])}
-          onPrev={prevItem ? () => open(prevItem.id) : undefined}
-          onNext={nextItem ? () => open(nextItem.id) : undefined}
+          remove={() => remove([id], true)}
+          onPrev={previousId && !locked ? () => open(previousId) : undefined}
+          onNext={nextId && !locked ? () => open(nextId) : undefined}
         />
       )}
       {showKeys && (
@@ -935,7 +875,7 @@ export function AdminInboxClient({
           ))}
         </Modal>
       )}
-      {confirm && (
+      {confirm && !stale && confirm.key === scopeKey && confirm.list === list.data && (
         <ConfirmDialog
           open
           title={confirm.title}
@@ -944,7 +884,7 @@ export function AdminInboxClient({
           onCancel={() => setConfirm(null)}
           variant={confirm.action === "delete" ? "danger" : "primary"}
           confirmText={confirm.action === "delete" ? "确认删除" : "标为已读"}
-          onConfirm={() => bulk(confirm.action, confirm.ids, confirm.scope, confirm.expected)}
+          onConfirm={() => commit(confirm)}
         />
       )}
     </div>

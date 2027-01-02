@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { ExternalLink, Paperclip, Star } from "lucide-react";
 import { cn, formatDateTime } from "@/lib/utils";
 import { isCloudflareDomainProvider, resolveRecipientAddress } from "@/lib/mail/providers";
@@ -58,6 +59,13 @@ export function MessageRow({
   onStar: () => void;
   onPrefetch?: () => void;
 }) {
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancelPreview = () => clearTimeout(timer.current);
+  const schedulePreview = () => {
+    cancelPreview();
+    if (!disabled && !selecting) timer.current = setTimeout(() => onPrefetch?.(), 220);
+  };
+  useEffect(() => cancelPreview, [item.id, disabled, selecting]);
   const sender = item.fromName || item.fromAddress || "未知发件人";
   const subject = item.subject || "（无主题）";
   const code = item.extractedData?.codes?.[0]?.code;
@@ -98,8 +106,12 @@ export function MessageRow({
         type="button"
         className="message-link"
         onClick={onOpen}
-        onPointerEnter={onPrefetch}
-        onFocus={onPrefetch}
+        disabled={disabled}
+        onPointerEnter={e => { if (e.pointerType === "mouse") schedulePreview(); }}
+        onPointerLeave={cancelPreview}
+        onPointerDown={cancelPreview}
+        onFocus={schedulePreview}
+        onBlur={cancelPreview}
         aria-current={active || undefined}
         title={subject}
       >

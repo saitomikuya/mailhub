@@ -1,9 +1,27 @@
 import { subscribeEvents, type NewEmailEvent } from "@/db/pubsub";
 import { getClientIp, handleApiError, PUBLIC_NOINDEX_HEADERS } from "@/lib/http";
-import { getActiveRuleByToken, verifyPublicEmailAccess } from "@/lib/public-share";
+import { accessDeadline, findActiveRule } from "@/lib/share-access";
+import { sha256Hex } from "@/lib/crypto";
+import type { ShareRule } from "@/db/schema";
+import { verifyPublicEmailAccess } from "@/lib/public-share";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
+
+// Share only in-flight event matching. Each subscriber is independently
+// authorised and the cached promise dies as soon as the query finishes.
+const matching = new Map<string, Promise<boolean>>();
+function matchesEvent(rule: ShareRule, emailId: string) {
+  const key = [rule.id, rule.updatedAt.valueOf(), emailId].join("/");
+  const active = matching.get(key);
+  if (active) return active;
+  const pending = findActiveRule(rule.token).then(async current =>
+    !!current && current.id === rule.id && current.updatedAt.valueOf() === rule.updatedAt.valueOf()
+    && Boolean(await verifyPublicEmailAccess(current, emailId))
+  ).finally(() => matching.delete(key));
+  matching.set(key, pending);
+  return pending;
+}
 
 export async function GET(request: Request, context: { params: Promise<{ token: string }> }) {
   const { token } = await context.params;
@@ -16,7 +34,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
     });
   }
 
-  const rule = await getActiveRuleByToken(token).catch(handleApiError);
+  const rule = await findActiveRule(token).catch(handleApiError);
   if (rule instanceof Response) return rule;
   if (!rule) {
     return new Response("Not found", {
@@ -25,6 +43,10 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
     });
   }
 
+  const deadline = await accessDeadline(rule).catch(handleApiError);
+  if (deadline instanceof Response) return deadline;
+  const deliveries = rule.whitelistConfig.recipientScope === "envelope" ?
+    new Set(rule.whitelistConfig.recipientEmails?.map(a => sha256Hex(a.toLowerCase().trim()))) : null;
   const targetAccounts = new Set(rule.accountIds);
   const encoder = new TextEncoder();
   let cleanup = () => {};
@@ -50,10 +72,8 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
               (rule.sourceEmailId && rule.sourceEmailId !== evt.emailId)
             )
               return;
-            const currentRule = await getActiveRuleByToken(token);
-            if (!currentRule) return;
-            const allowed = await verifyPublicEmailAccess(currentRule, evt.emailId);
-            if (!allowed) return;
+            if (deliveries && evt.delivery && !deliveries.has(evt.delivery)) return;
+            if (Date.now() >= deadline || !(await matchesEvent(rule,evt.emailId)) || Date.now() >= deadline) return;
             send("new_email", { emailId: evt.emailId, receivedAt: evt.receivedAt });
           } catch {
             // ignore
@@ -87,7 +107,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
       });
 
       const heartbeat = setInterval(() => {
-        if (rule.expiresAt && rule.expiresAt.valueOf() <= Date.now()) {
+        if (deadline <= Date.now()) {
           send("rule_changed", {});
           cleanup();
           try {

@@ -203,6 +203,7 @@ export async function ingestRawEmail(input: IngestRawEmailInput): Promise<Ingest
     emailId,
     accountId: assignedAccountId,
     receivedAt: receivedAt.toISOString(),
+    delivery: input.envelopeTo ? crypto.createHash("sha256").update(input.envelopeTo.trim().toLowerCase()).digest("hex") : undefined,
   });
 
   return { inserted: true, emailId, assignedAccountId };

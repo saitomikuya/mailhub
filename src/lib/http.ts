@@ -55,6 +55,9 @@ export function handleApiError(err: unknown): NextResponse {
     return jsonError("登录已过期，请重新登录", 401);
   }
   const code = (err as { code?: string })?.code;
+  const dbCode = (err as { cause?: { code?: string } })?.cause?.code ?? code;
+  if (dbCode === "40001" || dbCode === "40P01") return jsonError("数据已变化，请刷新后重试", 409);
+  if (dbCode === "57014") return jsonError("查询超时，请缩小搜索范围", 503);
   if (code === "ENOENT") return jsonError("文件已不存在", 404);
   // Database errors can contain parameter values, paths or provider headers.
   console.error("[api] request failed", err instanceof Error ? err.name : "error", code ?? "");

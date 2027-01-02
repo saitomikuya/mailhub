@@ -36,9 +36,18 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
     init.signal?.removeEventListener("abort", cancel);
   }
   if (response.status === 401 && window.location.pathname.startsWith("/admin")) {
+    invalidateResources();
     window.location.replace("/login");
   }
   if (!response.ok || !data) throw new ApiError(data?.error || "请求失败，请稍后重试", response.status);
+  if (init.method && init.method !== "GET" && !path.startsWith("/api/public/")) {
+    if (path.startsWith("/api/emails/")) {
+      if (path !== "/api/emails/bulk" || data.proof == null) {
+        invalidateResources("/api/emails");
+        invalidateResources("/api/accounts");
+      }
+    } else if (!path.endsWith("/test")) invalidateResources();
+  }
   return data as T;
 }
 
@@ -62,67 +71,92 @@ export function sendJson<T = { ok: boolean }>(
   });
 }
 
-const RESOURCE_CACHE_LIMIT = 40;
-const resourceCache = new Map<string, unknown>();
-const inflightPrefetch = new Map<string, Promise<unknown>>();
+const RESOURCE_CACHE_LIMIT = 32;
+type Entry = { value: unknown; at: number };
+type Pending = {
+  promise: Promise<unknown>;
+  ctrl: AbortController;
+  subscribers: number;
+  prefetch: boolean;
+};
+const resourceCache = new Map<string, Entry>();
+const pendingReads = new Map<string, Pending>();
+
+function cacheable(key: string) {
+  return typeof window !== "undefined" &&
+    /^\/api\/(emails|accounts|shares|settings)(\?|$|\/[0-9a-f-]+$)/.test(key);
+}
 
 function cacheSet(key: string, value: unknown) {
-  if (resourceCache.has(key)) resourceCache.delete(key);
-  resourceCache.set(key, value);
+  if (!cacheable(key)) return;
+  resourceCache.delete(key);
+  resourceCache.set(key, { value, at: Date.now() });
   while (resourceCache.size > RESOURCE_CACHE_LIMIT) {
-    const oldest = resourceCache.keys().next().value;
-    if (oldest === undefined) break;
-    resourceCache.delete(oldest);
+    resourceCache.delete(resourceCache.keys().next().value!);
   }
 }
 
-export function prefetchResource<T = unknown>(path: string | null | undefined): void {
-  if (!path || typeof window === "undefined") return;
-  if (resourceCache.has(path) || inflightPrefetch.has(path)) return;
-  const promise = requestJson<T>(path)
-    .then((value) => {
-      cacheSet(path, value);
-      return value;
-    })
-    .catch(() => undefined)
-    .finally(() => {
-      inflightPrefetch.delete(path);
-    });
-  inflightPrefetch.set(path, promise);
+export function invalidateResources(prefix = "") {
+  for (const key of resourceCache.keys()) {
+    if (key.startsWith(prefix)) resourceCache.delete(key);
+  }
+  // Detach in-flight reads. A mutation must not repopulate the cache with
+  // an older response. Consumers that still need data can request it again.
+  for (const [key, entry] of pendingReads) {
+    if (key.startsWith(prefix)) {
+      pendingReads.delete(key);
+      if (!entry.subscribers) entry.ctrl.abort();
+    }
+  }
 }
 
-// Keep data on a quiet refresh, and optionally keep previous data while switching filters
-// so lists transition smoothly without flashing skeletons.
+function readShared(key: string, prefetch: boolean): Pending {
+  const existing = pendingReads.get(key);
+  if (existing && !existing.ctrl.signal.aborted) return existing;
+  const ctrl = new AbortController();
+  const entry: Pending = {
+    ctrl, subscribers: 0, prefetch,
+    promise: requestJson(key, { signal: ctrl.signal })
+      .then(value => {
+        if (pendingReads.get(key) === entry) cacheSet(key, value);
+        return value;
+      })
+      .finally(() => {
+        if (pendingReads.get(key) === entry) pendingReads.delete(key);
+      }),
+  };
+  pendingReads.set(key, entry);
+  return entry;
+}
+
+export function prefetchResource(path: string | null | undefined) {
+  if (!path || !cacheable(path) || document.hidden || pendingReads.has(path)) return;
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (conn?.saveData || /2g|3g/.test(conn?.effectiveType ?? "") || matchMedia("(pointer: coarse)").matches) return;
+  const entry = resourceCache.get(path);
+  if (entry && Date.now() - entry.at < 5_000) return;
+  if ([...pendingReads.values()].filter(e => e.prefetch).length >= 2) return;
+  void readShared(path, true).promise.catch(() => undefined);
+}
+
+type ResourceState<T> = { key: string; value?: T; error?: string };
+function cached<T>(path: string | null): ResourceState<T> | undefined {
+  const entry = path && resourceCache.get(path);
+  if (path && entry && Date.now() - entry.at < 5_000) return { key: path, value: entry.value as T };
+}
+
 export function useResource<T>(
   path: string | null,
   initial?: { key: string; value: T },
   options?: { keepPrevious?: boolean },
 ) {
-  const keepPrevious = Boolean(options?.keepPrevious);
-  const [result, setResult] = useState<{ key: string; value?: T; error?: string } | undefined>(() => {
-    if (initial && initial.key === path) {
-      cacheSet(initial.key, initial.value);
-      return initial;
-    }
-    if (path && resourceCache.has(path)) {
-      return { key: path, value: resourceCache.get(path) as T };
-    }
-    return undefined;
-  });
+  const [result, setResult] = useState<ResourceState<T> | undefined>(() =>
+    initial?.key === path ? initial : cached<T>(path));
+  const seeded = useRef(initial?.key === path ? initial : undefined);
   const [refreshing, setRefreshing] = useState(false);
-  const lastDataRef = useRef<T | undefined>(
-    initial && initial.key === path
-      ? initial.value
-      : path && resourceCache.has(path)
-        ? (resourceCache.get(path) as T)
-        : undefined,
-  );
-  const seededKey = useRef<string | undefined>(
-    initial && initial.key === path ? initial.key : undefined,
-  );
-  const pending = useRef<AbortController | null>(null);
   const latest = useRef(path);
   latest.current = path;
+  const pending = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
     const key = latest.current;
     pending.current?.abort();
@@ -130,101 +164,70 @@ export function useResource<T>(
     const ctrl = new AbortController();
     pending.current = ctrl;
     setRefreshing(true);
+    const entry = cacheable(key) ? readShared(key, false) : undefined;
+    const release = () => {
+      if (entry && --entry.subscribers === 0 && !entry.prefetch) entry.ctrl.abort();
+    };
+    if (entry) {
+      entry.subscribers++;
+      ctrl.signal.addEventListener("abort", release, { once: true });
+    }
     try {
-      const value = await requestJson<T>(key, { signal: ctrl.signal });
-      if (!ctrl.signal.aborted && latest.current === key) {
-        cacheSet(key, value);
-        lastDataRef.current = value;
-        setResult({ key, value });
-      }
+      const value = entry ? (await entry.promise as T) : await requestJson<T>(key, { signal: ctrl.signal });
+      if (!ctrl.signal.aborted && latest.current === key) setResult({ key, value });
     } catch (error) {
-      if (!ctrl.signal.aborted && latest.current === key) {
-        const dropCached =
-          error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
-        if (dropCached) {
-          resourceCache.delete(key);
-          lastDataRef.current = undefined;
-        }
-        setResult((prev) => ({
-          key,
-          value:
-            !dropCached
-              ? prev?.key === key
-                ? prev.value
-                : resourceCache.has(key)
-                  ? (resourceCache.get(key) as T)
-                  : undefined
-              : undefined,
-          error: messageOf(error),
-        }));
-      }
+      if (ctrl.signal.aborted || latest.current !== key) return;
+      const drop = error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
+      if (drop) resourceCache.delete(key);
+      setResult(prev => ({
+        key,
+        value: !drop && prev?.key === key ? prev.value : undefined,
+        error: messageOf(error),
+      }));
     } finally {
-      if (!ctrl.signal.aborted) setRefreshing(false);
+      if (!ctrl.signal.aborted) {
+        ctrl.signal.removeEventListener("abort", release);
+        if (entry) entry.subscribers--;
+        setRefreshing(false);
+      }
     }
   }, []);
   useEffect(() => {
     let mounted = true;
-    if (path && seededKey.current === path) {
-      seededKey.current = undefined;
-      if (initial?.value !== undefined) lastDataRef.current = initial.value;
-      return () => {
-        mounted = false;
-        pending.current?.abort();
-      };
-    }
-    if (path) {
-      if (resourceCache.has(path)) {
-        const cached = resourceCache.get(path) as T;
-        lastDataRef.current = cached;
-        setResult((prev) => (prev?.key === path && prev.value === cached ? prev : { key: path, value: cached }));
-      }
-      queueMicrotask(() => {
-        if (mounted) void load();
-      });
-    } else {
-      setResult(undefined);
-      setRefreshing(false);
+    const seed = seeded.current;
+    seeded.current = undefined;
+    setRefreshing(false);
+    if (!path) setResult(undefined);
+    else if (seed?.key === path) cacheSet(path, seed.value);
+    else {
+      const warm = cached<T>(path);
+      if (warm) setResult(warm);
+      else queueMicrotask(() => { if (mounted) void load(); });
     }
     return () => {
       mounted = false;
       pending.current?.abort();
     };
-  }, [load, path]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [load, path]);
   const update = useCallback((fn: (current: T) => T) => {
     const key = latest.current;
-    setResult((prev) => {
-      if (prev?.key === key && prev.value) {
-        const next = fn(prev.value);
-        lastDataRef.current = next;
-        if (key) cacheSet(key, next);
-        return { ...prev, value: next };
-      }
-      return prev;
+    setResult(prev => {
+      if (!key || prev?.key !== key || prev.value === undefined) return prev;
+      const value = fn(prev.value);
+      cacheSet(key, value);
+      return { ...prev, value };
     });
   }, []);
-  const current: { key: string; value?: T; error?: string } | undefined =
-    result?.key === path
-      ? result
-      : initial && initial.key === path
-        ? initial
-        : path && resourceCache.has(path)
-          ? { key: path, value: resourceCache.get(path) as T }
-          : undefined;
-  const fallbackValue = keepPrevious && path && !current ? lastDataRef.current : undefined;
-  if (current?.value !== undefined) {
-    lastDataRef.current = current.value;
-  }
-  const hasData = current?.value !== undefined || fallbackValue !== undefined;
+  const current = result?.key === path ? result : cached<T>(path);
+  const previous = options?.keepPrevious && path && !current ? result?.value : undefined;
+  const data = current?.value ?? previous;
   return {
-    data: current?.value ?? fallbackValue,
-    error: current?.error,
-    loading: Boolean(path && !hasData && !current?.error),
-    switching: Boolean(keepPrevious && path && current?.key !== path && fallbackValue !== undefined),
-    refreshing,
-    reload: load,
-    update,
+    data, error: current?.error, refreshing, update, reload: load,
+    loading: Boolean(path && data === undefined && !current?.error),
+    switching: previous !== undefined,
   };
 }
+
 
 export function useDebouncedText(value: string, delay = 250) {
   const [text, setText] = useState(value);

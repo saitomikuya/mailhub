@@ -38,10 +38,10 @@ export function emailWhere(filters: EmailFilters) {
       OR jsonb_array_length(coalesce(${emails.extractedData}->'actionLinks', '[]'::jsonb)) > 0)`);
   }
   if (recipient) {
-    const rPattern = escapeLike(recipient);
-    conditions.push(
-      or(ilike(emails.envelopeTo, rPattern), sql`${emails.toAddresses}::text ILIKE ${rPattern}`)!,
-    );
+    // Address selection is exact. Free-form search still includes header
+    // recipients, but a Cc entry must not widen an envelope filter.
+    conditions.push(sql`coalesce(nullif(lower(trim(${emails.envelopeTo})), ''),
+      lower(trim(${emails.toAddresses}->>0))) = ${recipient.toLowerCase()}`);
   }
   if (q) {
     const pattern = escapeLike(q);

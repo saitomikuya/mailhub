@@ -326,11 +326,11 @@ export function evaluateEmailAgainstRule(
   const bodyKeywords = normalizeList(wl.bodyKeywords);
   const subjectRegexStr = wl.subjectRegex?.trim() ?? "";
 
-  if (recipientEmails.length > 0) {
+  if (recipientEmails.length > 0 || wl.recipientScope === "envelope") {
     const actualRecipients = new Set<string>();
     const env = (email.envelopeTo ?? "").trim().toLowerCase();
     if (env) actualRecipients.add(env);
-    for (const addr of email.toAddresses ?? []) {
+    for (const addr of wl.recipientScope === "envelope" ? [] : email.toAddresses ?? []) {
       const clean = addr.trim().toLowerCase();
       if (clean) actualRecipients.add(clean);
     }

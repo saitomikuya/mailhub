@@ -9,7 +9,7 @@ const shareRuleBaseObject = z.object({
   accountIds: z
     .array(z.string().uuid())
     .min(1, "请选择邮箱")
-    .max(500)
+    .max(500, "每条规则最多选择 500 个邮箱，请先按分组或地址筛选")
     .transform((ids) => [...new Set(ids)]),
   sourceEmailId: z.string().uuid().nullable().optional(),
   expiresAt: z
@@ -29,7 +29,8 @@ const shareRuleBaseObject = z.object({
     .object({
       senderDomains: z.array(z.string().max(250)).max(100).optional(),
       senderEmails: z.array(z.string().max(250)).max(100).optional(),
-      recipientEmails: z.array(z.string().max(254)).max(200).optional(),
+      recipientEmails: z.array(z.string().trim().max(254)).max(200,"最多填写 200 个收件地址").optional(),
+      recipientScope: z.enum(["envelope","headers","domain"]).optional(),
       subjectKeywords: z.array(z.string().max(250)).max(100).optional(),
       subjectRegex: z.string().optional(),
       bodyKeywords: z.array(z.string().max(250)).max(100).optional(),

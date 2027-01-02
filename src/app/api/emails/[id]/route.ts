@@ -30,6 +30,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
           id: emails.id,
           accountId: emails.accountId,
           accountEmail: accounts.email,
+          accountProvider: accounts.provider,
+          envelopeTo: emails.envelopeTo,
           fromAddress: emails.fromAddress,
           fromName: emails.fromName,
           subject: emails.subject,
@@ -73,7 +75,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
     if (!Object.keys(parsed.data).length) return jsonError("没有要更新的状态");
     const result = await saveEmailFlags([id], parsed.data, inboxView(request));
-    if (!result.affected) return jsonError("邮件不存在或已删除", 404);
+    if (!result.matched) return jsonError("邮件不存在或已删除", 404);
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     return handleApiError(err);

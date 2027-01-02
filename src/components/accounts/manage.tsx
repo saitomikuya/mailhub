@@ -1,5 +1,7 @@
 "use client";
 
+import { useDiscardGuard } from "../confirm-dialog";
+
 import { useState } from "react";
 import { AlertTriangle, KeyRound, Save } from "lucide-react";
 import { messageOf, sendJson, useResource } from "@/lib/client";
@@ -32,6 +34,9 @@ export function AccountEdit({ box, accounts, close, done }: { accounts: Mailbox[
   const [parent, setParent] = useState(box.parentCatchAllId || "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const guard = useDiscardGuard(name !== box.displayName || group !== box.groupName ||
+    notes !== box.notes || interval !== String(box.syncIntervalSec) ||
+    parent !== (box.parentCatchAllId || "") || catchAll !== box.isCatchAll, close);
   const forward = box.provider === "forward_virtual";
   const cfDomain = isCloudflareDomainProvider(box.provider);
   const childCount = accounts.filter((a) => a.parentCatchAllId === box.id).length;
@@ -63,14 +68,14 @@ export function AccountEdit({ box, accounts, close, done }: { accounts: Mailbox[
     }
   }
   return (
-    <Modal
+    <><Modal
       title={cfDomain ? "编辑域名" : "编辑邮箱"}
-      onClose={close}
+      onClose={guard.requestClose}
       busy={busy}
       dismiss={false}
       footer={
         <>
-          <button className="btn" onClick={close} disabled={busy}>
+          <button className="btn" onClick={guard.requestClose} disabled={busy}>
             取消
           </button>
           <button className="btn btn-primary" form="edit-account" disabled={busy}>
@@ -151,7 +156,7 @@ export function AccountEdit({ box, accounts, close, done }: { accounts: Mailbox[
           <Feedback error={error} />
         </fieldset>
       </form>
-    </Modal>
+    </Modal>{guard.dialog}</>
   );
 }
 
@@ -167,6 +172,7 @@ export function RenewImap({ box, close, done }: Props) {
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const guard = useDiscardGuard(!!secret, close);
   async function submit() {
     if (busy) return;
     setBusy(true);
@@ -182,13 +188,13 @@ export function RenewImap({ box, close, done }: Props) {
     }
   }
   return (
-    <Modal
+    <><Modal
       title="更新 IMAP 授权"
       busy={busy}
-      onClose={close}
+      onClose={guard.requestClose}
       footer={
         <>
-          <button className="btn" disabled={busy} onClick={close}>
+          <button className="btn" disabled={busy} onClick={guard.requestClose}>
             取消
           </button>
           <button
@@ -233,7 +239,7 @@ export function RenewImap({ box, close, done }: Props) {
           </form>
         )
       )}
-    </Modal>
+    </Modal>{guard.dialog}</>
   );
 }
 

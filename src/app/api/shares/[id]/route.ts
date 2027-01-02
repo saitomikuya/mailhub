@@ -46,7 +46,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (!previous) return jsonError("规则不存在", 404);
     const { passcode, ...changes } = parsed.data;
     const merged = { ...previous, ...changes };
-    if (merged.isActive || changes.accountIds || changes.sourceEmailId) await checkShareScope(merged);
+    if (merged.isActive || changes.accountIds || changes.sourceEmailId) await checkShareScope(merged, previous);
     if (merged.isActive && merged.expiresAt && merged.expiresAt.getTime() <= Date.now()) {
       return jsonError("链接已过期，请更新到期时间");
     }

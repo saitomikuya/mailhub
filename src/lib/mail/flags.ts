@@ -8,15 +8,33 @@ import { PASSIVE_PROVIDERS } from "./providers";
 
 /** Commit the visible change and the provider work together. No old value is
  * written back to the inbox if a slower provider operation finishes later. */
-export async function saveEmailFlags(ids: string[], patch: EmailFlagPatch, view?: string) {
+export async function saveEmailFlags(
+  ids: string[],
+  patch: EmailFlagPatch,
+  view?: string,
+  verify?: (tx: Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0]) => Promise<void>,
+) {
   const removed = new Set<string>();
   const result = await getDb().transaction(async (tx) => {
-    const rows = await tx
-      .update(emails)
-      .set(patch)
-      .where(and(inArray(emails.id, ids), eq(emails.isDeleted, false)))
-      .returning({ id: emails.id, accountId: emails.accountId, remote: emails.remoteId });
-    if (!rows.length) return { affected: 0, queued: 0 };
+    await verify?.(tx);
+    // Lock in a consistent order. Only changed fields should replace pending
+    // remote jobs. A no-op must not reset a failed job's retry budget.
+    const existing = await tx.select({
+      id: emails.id, accountId: emails.accountId, remote: emails.remoteId,
+      isRead: emails.isRead, isStarred: emails.isStarred, isDeleted: emails.isDeleted,
+    }).from(emails).where(and(inArray(emails.id, ids), eq(emails.isDeleted, false)))
+      .orderBy(asc(emails.id)).for("update");
+    const rows = existing.flatMap(row => {
+      const delta: EmailFlagPatch = {};
+      if (patch.isRead != null && patch.isRead !== row.isRead) delta.isRead = patch.isRead;
+      if (patch.isStarred != null && patch.isStarred !== row.isStarred) delta.isStarred = patch.isStarred;
+      if (patch.isDeleted) delta.isDeleted = true;
+      return Object.keys(delta).length ? [{...row, delta}] : [];
+    });
+    if (!rows.length) return { affected: 0, queued: 0, matched: existing.length };
+    const updated = await tx.update(emails).set(patch)
+      .where(inArray(emails.id, rows.map(row => row.id)))
+      .returning({ id: emails.id, revision: sql<string>`xmin::text` });
     if (patch.isDeleted) for (const row of rows) removed.add(row.accountId);
     const linked = await tx
       .select({ id: accounts.id })
@@ -33,7 +51,7 @@ export async function saveEmailFlags(ids: string[], patch: EmailFlagPatch, view?
     if (tasks.length) {
       await tx
         .insert(jobs)
-        .values(tasks.map(({ id }) => ({ emailId: id, patch })))
+        .values(tasks.map(({ id, delta }) => ({ emailId: id, patch: delta })))
         .onConflictDoUpdate({
           target: jobs.emailId,
           set: {
@@ -46,8 +64,8 @@ export async function saveEmailFlags(ids: string[], patch: EmailFlagPatch, view?
           },
         });
     }
-    return { affected: rows.length, queued: tasks.length };
-  });
+    return { affected: rows.length, queued: tasks.length, matched: existing.length, revisions: updated };
+  }, { isolationLevel: "repeatable read" });
   if (result.affected) {
     await publishEvent(
       "flags_changed",

@@ -203,11 +203,12 @@ describe("Cloudflare inbound webhook routing", () => {
 describe("emailWhere recipient and keyword filters", () => {
   const dialect = new PgDialect();
 
-  it("filters by recipient against envelope_to and to_addresses", () => {
+  it("selects exact envelope recipient with only the first address as fallback", () => {
     const q = dialect.sqlToQuery(emailWhere({ recipient: "netflix@moestar.org" }));
     expect(q.sql).toContain("envelope_to");
     expect(q.sql).toContain("to_addresses");
-    expect(q.params).toContain("%netflix@moestar.org%");
+    expect(q.params).toContain("netflix@moestar.org");
+    expect(q.sql.toLowerCase()).not.toContain("ilike");
   });
 
   it("includes envelope_to and to_addresses in keyword search q", () => {

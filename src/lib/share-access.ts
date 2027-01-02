@@ -37,9 +37,9 @@ export async function unlockRule(rule: ShareRule, request: Request) {
   });
 }
 
-export async function getActiveRuleByToken(token: string) {
-  const rule = await findActiveRule(token);
-  if (!rule?.passcodeHash) return rule;
+export async function accessDeadline(rule: ShareRule) {
+  const {token} = rule;
+  if (!rule.passcodeHash) return rule.expiresAt?.valueOf() ?? Infinity;
   const raw = (await cookies()).get(COOKIE)?.value;
   if (raw) {
     try {
@@ -50,10 +50,16 @@ export async function getActiveRuleByToken(token: string) {
         ticket.version === rule.updatedAt.valueOf() &&
         ticket.expires > Date.now()
       )
-        return rule;
+        return Math.min(ticket.expires, rule.expiresAt?.valueOf() ?? Infinity);
     } catch {
       /* Invalid tickets prompt for the passcode again. */
     }
   }
   throw new RequestError("请输入访问口令", 401);
+}
+
+export async function getActiveRuleByToken(token: string) {
+  const rule = await findActiveRule(token);
+  if (rule) await accessDeadline(rule);
+  return rule;
 }
