@@ -522,6 +522,32 @@ async function run() {
     previewed.matched.map((m) => m.id),
     feed.emails.map((m) => m.id),
   );
+  // Older links include To/Cc matches. Their results and order must be
+  // preserved, including after a name-only edit. New envelope links stay narrow.
+  const byHeader = {
+    ...restricted,
+    maxItems: 2,
+    whitelistConfig: { recipientScope: "headers", recipientEmails: ["one@mail.example.invalid"] },
+  };
+  const headerPreview = await post("/api/shares/test", byHeader);
+  const headerRule = (await post("/api/shares", byHeader, 201)).rule;
+  const headerPath = "/api/public/" + headerRule.token + "?summary=1";
+  const headerResults = (await call(headerPath, { as: "visitor" })).emails;
+  assert.deepEqual(
+    headerResults.map((m) => m.subject),
+    ["receipt 1", "receipt 2"],
+  );
+  assert.deepEqual(
+    headerPreview.matched.filter((m) => !m.expired && !m.limited).map((m) => m.id),
+    headerResults.map((m) => m.id),
+  );
+  await db.query(
+    "update share_rules set whitelist_config=whitelist_config-'recipientScope' where id=$1",
+    [headerRule.id],
+  );
+  await patch("/api/shares/" + headerRule.id, { name: "Renamed legacy rule" });
+  assert.deepEqual((await call(headerPath, { as: "visitor" })).emails, headerResults);
+  await remove("/api/shares/" + headerRule.id);
   // A restricted head must not hide later valid mail, or expand the 200-row
   // candidate window. Lists, diagnostics and direct body access must agree.
   const masked = {

@@ -191,9 +191,15 @@ export async function evaluateCandidates(
   }
 
   // Most feeds fill from the newest few rows. Keep a small cushion for blocked
-  // messages. Selective filters and diagnostics need the full candidate window.
+  // messages. Keep the full window when matching both envelope and headers:
+  // a small LIMIT can make PostgreSQL scan by date instead of combining the
+  // two address indexes on a large shared mailbox.
+  const matchHeaders =
+    rule.whitelistConfig?.recipientEmails?.length &&
+    rule.whitelistConfig.recipientScope !== "envelope";
   if (
     !diagnostics &&
+    !matchHeaders &&
     maxItems <= SHARE_SCAN_LIMIT / 2 &&
     !rule.whitelistConfig?.bodyKeywords?.length &&
     !rule.whitelistConfig?.subjectRegex &&
